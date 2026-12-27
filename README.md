@@ -60,13 +60,13 @@ AgentGuard was intentionally designed around a focused, defensible enforcement p
 - **Backend**: Node.js, Express, TypeScript, Prisma (Postgres), Redis (`ioredis`)
 - **Policy Engine**: Open Policy Agent (`@open-policy-agent/opa-wasm`), precompiled Rego
 - **Frontend**: React, Vite, TailwindCSS v3, TanStack React Query, Recharts, Socket.io
-- **Auth**: Google OAuth (`google-auth-library`), Dev Session Cookies, Agent API Keys (SHA-256 hashed at rest)
+- **Auth**: Google OAuth (`google-auth-library`), JWT sessions, Agent API Keys (SHA-256 hashed at rest)
 
 ---
 
 ## Live Demo Walkthrough
 
-AgentGuard includes an automated 8-step live walkthrough script (`demo/simulate.ts`) that verifies the full gateway lifecycle and explicitly measures kill-switch latency:
+The eight-step walkthrough creates two agents and audit records. Use a test database. Sign in with Google and supply a valid dashboard session in the `ADMIN_TOKEN` environment variable for the demo process. Keep session values out of source control and shell history. The demo targets the dashboard proxy at `http://localhost:5173` by default. Set `API_URL` to select a different endpoint.
 
 ```bash
 # Run against a running backend
@@ -82,7 +82,7 @@ The script executes and validates:
 5. Role isolation with a second agent (`deployer`)
 6. Human-in-the-loop admin approval (`deploy_production`)
 7. Emergency kill switch trigger (admin sets status to `suspended`)
-8. Immediate subsequent call blocked in <5ms, proving write-through Redis status enforcement prior to policy evaluation.
+8. Verify the next call is denied and report gateway and round-trip times separately.
 
 ---
 
@@ -90,15 +90,27 @@ The script executes and validates:
 
 The easiest way to run AgentGuard is using Docker Compose. This brings up Postgres, Redis, the Node.js backend, and the Nginx-served React frontend.
 
-1. Clone the repository
-2. Build and start the stack:
+1. In a new checkout, copy `.env.example` to `.env`. Set `GOOGLE_CLIENT_ID` and register `http://localhost:5173` as an allowed JavaScript origin for that OAuth client. Set `ADMIN_EMAILS` to restrict local access to a comma-separated list of verified accounts.
+2. Start Docker Desktop with Linux containers and run the following from the repository root.
    ```bash
-   docker-compose up --build
+   docker compose up -d --build --wait
+   docker compose ps
    ```
-3. Open the dashboard at [http://localhost](http://localhost)
-4. Click **Sign in (Dev Mode)** to log in as a local administrator.
+3. Open [the dashboard](http://localhost:5173) and sign in with Google. Check [service health](http://localhost:5173/api/health) to confirm access to PostgreSQL and Redis.
+
+The frontend proxies API and Socket.IO traffic. The backend runs migrations before startup. PostgreSQL 16 and Redis use named volumes. Published ports bind to loopback. If Windows reserves port 3001, set `PORT=3101` in the root `.env`. This leaves the dashboard URL unchanged. Use `docker compose down` to stop the stack and retain data.
+
+In production, set `NODE_ENV=production`, `FRONTEND_URL`, `ADMIN_EMAILS` and a random `JWT_SECRET` of at least 32 characters. Use the same OAuth client for `GOOGLE_CLIENT_ID` and the frontend build variable `VITE_GOOGLE_CLIENT_ID`. Local runs with a missing or placeholder signing secret use an ephemeral key and sessions expire on restart.
 
 ---
+
+## Render and Neon PostgreSQL
+
+The Render backend uses a private `DATABASE_URL` environment variable. Use a dedicated PostgreSQL database with TLS. A direct Neon connection works for the Prisma migration and the long-running service. Keep its URL out of the frontend and source control. Set `REDIS_URL` to the internal Render Key Value address.
+
+Set `FRONTEND_URL` on the backend to the public dashboard origin and `VITE_API_URL` on the static site to the public API origin without `/api`. Rebuild the static site after changing a Vite variable. Register the dashboard origin with Google. Configure a rewrite from `/*` to `/index.html` for React routes.
+
+The backend build uses `npm ci --include=dev && npx prisma generate && npm run build` in `backend`. Start with `npm run prisma:deploy && node dist/index.js`. Use `/api/health` to confirm the running revision and database connectivity. Never run the destructive demo seed against a live database.
 
 ## Local Development
 
@@ -107,21 +119,24 @@ If you prefer to run the services locally without Docker:
 ### 1. Infrastructure
 You need Postgres and Redis running. You can use the provided `docker-compose.yml` just for infrastructure:
 ```bash
-docker-compose up db redis -d
+docker compose up -d postgres redis --wait
 ```
 
 ### 2. Backend
 ```bash
 cd backend
-npm install
+npm ci
+npx prisma generate
+node --env-file=../.env node_modules/prisma/build/index.js migrate deploy
 npm run dev
 ```
-*Note: The backend will automatically run Prisma migrations on startup if needed.*
+Use Node 22 or newer. Run `npm test -- --runInBand` from `backend` to check policy and admin access rules.
 
 ### 3. Frontend
+Set `VITE_GOOGLE_CLIENT_ID` in `frontend/.env` to match the backend OAuth client. The Vite proxy reads the API port from the root `.env`.
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
@@ -133,6 +148,7 @@ npm run dev
 2. Navigate to the **Agents** tab and click **+ Register Agent**.
 3. Provide a Name, Owner, and select a Role (e.g., `reader` or `deployer`).
 4. **Important:** Copy the generated `API_KEY`. It is hashed with SHA-256 in the database and cannot be recovered.
+5. Use **Check policy** before closing registration to try a tool with this key. This records a real audit entry and can queue an approval. It never executes the tool. Suspend the agent and check again to verify the kill switch.
 
 ---
 
@@ -142,7 +158,7 @@ You can test the gateway's policy engine using `curl`:
 
 **Allowed Request (Reader role calling a read tool):**
 ```bash
-curl -X POST http://localhost:3001/api/gateway/check \
+curl -X POST http://localhost:5173/api/gateway/check \
   -H "X-API-Key: YOUR_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"tool": "read_logs"}'
@@ -150,12 +166,12 @@ curl -X POST http://localhost:3001/api/gateway/check \
 
 **Needs Approval Request (Deployer role calling a deploy tool):**
 ```bash
-curl -X POST http://localhost:3001/api/gateway/check \
+curl -X POST http://localhost:5173/api/gateway/check \
   -H "X-API-Key: YOUR_DEPLOYER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"tool": "deploy_production"}'
 ```
-*This will return `status: pending`. You can then approve it in the Dashboard.*
+*This returns `decision: needs_approval` and an approval ID. You can then approve it in the dashboard.*
 
 ---
 

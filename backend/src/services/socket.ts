@@ -1,39 +1,29 @@
 import { Server as HttpServer } from 'http';
 import { Server, Socket } from 'socket.io';
 import { AuditLog, Approval } from '@prisma/client';
+import { allowedOrigin } from '../lib/origins';
+import { verifySession } from '../middleware/adminAuth';
 
 let io: Server | null = null;
 
-/**
- * Initialize Socket.io server attached to the given HTTP server.
- */
-const allowedOrigins = [
-  process.env.FRONTEND_URL,
-  'http://localhost:5173',
-  'http://localhost:3000',
-  'http://localhost',
-].filter(Boolean) as string[];
-
 export function initSocketServer(httpServer: HttpServer): Server {
   io = new Server(httpServer, {
+    allowRequest: (req, done) => done(null, allowedOrigin(req.headers.origin)),
     cors: {
-      origin: (origin, callback) => {
-        if (!origin) return callback(null, true);
-        if (allowedOrigins.some(o => origin === o || origin.startsWith(o))) {
-          return callback(null, true);
-        }
-        try {
-          if (/\.onrender\.com$/.test(new URL(origin).hostname)) {
-            return callback(null, true);
-          }
-        } catch {
-          // ignore
-        }
-        callback(null, false);
-      },
-      methods: ['GET', 'POST'],
+      origin: (origin, done) => done(null, allowedOrigin(origin)),
       credentials: true,
     },
+  });
+
+  io.use((socket, next) => {
+    try {
+      const user = verifySession(socket.handshake.auth.token);
+      const expires = setTimeout(() => socket.disconnect(true), user.exp! * 1000 - Date.now());
+      socket.once('disconnect', () => clearTimeout(expires));
+      next();
+    } catch {
+      next(new Error('Administrator session required'));
+    }
   });
 
   io.on('connection', (socket: Socket) => {

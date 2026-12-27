@@ -59,10 +59,10 @@ router.post('/:id/decide', async (req: Request, res: Response) => {
 
   try {
     const approval = await prisma.approval.update({
-      where: { id },
+      where: { id, status: 'pending' },
       data: {
         status,
-        reviewedBy: 'admin', // TODO: populate from JWT in Phase 3 auth
+        reviewedBy: res.locals.user.email,
         reviewedAt: new Date(),
       },
       include: {
@@ -82,7 +82,7 @@ router.post('/:id/decide', async (req: Request, res: Response) => {
     res.json(approval);
   } catch (err: any) {
     if (err.code === 'P2025') {
-      res.status(404).json({ error: 'Approval not found' });
+      res.status(404).json({ error: 'Pending approval not found' });
       return;
     }
     console.error('[Approvals] Decide error:', err);

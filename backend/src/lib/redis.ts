@@ -11,7 +11,7 @@ const redis = new Redis(redisUrl, {
     return delay;
   },
   lazyConnect: true,
-  ...(isTls ? { tls: { rejectUnauthorized: false } } : {}),
+  ...(isTls ? { tls: {} } : {}),
 });
 
 redis.on('error', (err) => {

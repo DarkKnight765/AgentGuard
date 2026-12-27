@@ -1,13 +1,11 @@
 import { Router, Request, Response } from 'express';
-import jwt from 'jsonwebtoken';
+import { adminAuth, canAdminister, signSession } from '../middleware/adminAuth';
 import { OAuth2Client } from 'google-auth-library';
 
 const router = Router();
 
-const JWT_SECRET = (process.env.JWT_SECRET || 'dev-secret-change-me').trim();
 const DEFAULT_GOOGLE_CLIENT_ID = '1052384919677-1ns5sa8sn2oc9q0f1ri4h9ci4oos833u.apps.googleusercontent.com';
 const GOOGLE_CLIENT_ID = (process.env.GOOGLE_CLIENT_ID || DEFAULT_GOOGLE_CLIENT_ID).trim();
-const FRONTEND_URL = (process.env.FRONTEND_URL || 'http://localhost:5173').trim();
 
 const googleClient = new OAuth2Client(GOOGLE_CLIENT_ID);
 
@@ -16,7 +14,7 @@ const googleClient = new OAuth2Client(GOOGLE_CLIENT_ID);
 // and issues a JWT session cookie.
 
 router.post('/google/callback', async (req: Request, res: Response) => {
-  const { credential } = req.body;
+  const credential = req.body?.credential;
 
   if (!credential) {
     res.status(400).json({ error: 'Missing credential' });
@@ -26,7 +24,7 @@ router.post('/google/callback', async (req: Request, res: Response) => {
   try {
     const ticket = await googleClient.verifyIdToken({
       idToken: credential,
-      audience: [GOOGLE_CLIENT_ID, DEFAULT_GOOGLE_CLIENT_ID],
+      audience: GOOGLE_CLIENT_ID,
     });
 
     const payload = ticket.getPayload();
@@ -37,12 +35,11 @@ router.post('/google/callback', async (req: Request, res: Response) => {
 
     const { sub, email, name, picture } = payload;
 
-    // Issue JWT
-    const token = jwt.sign(
-      { sub, email, name, picture },
-      JWT_SECRET,
-      { expiresIn: '24h' }
-    );
+    if (!payload.email_verified || !email || !canAdminister(email)) {
+      res.status(403).json({ error: 'A verified administrator account is required' });
+      return;
+    }
+    const token = signSession({ sub, email, name, picture });
 
     // Set httpOnly cookie (sameSite: 'none' required for cross-domain on Render)
     res.cookie('agentguard_token', token, {
@@ -54,33 +51,25 @@ router.post('/google/callback', async (req: Request, res: Response) => {
 
     res.json({ user: { email, name, picture }, token });
   } catch (err) {
-    console.error('[Auth] Google callback error:', err);
+    console.error('[Auth] Google credential verification failed');
     res.status(401).json({ error: 'Invalid Google credential' });
   }
 });
 
 // ─── GET /api/auth/me — Get current user from JWT ───────────────
 
-router.get('/me', (req: Request, res: Response) => {
-  const token = req.cookies?.agentguard_token || req.header('Authorization')?.replace('Bearer ', '');
-
-  if (!token) {
-    res.status(401).json({ error: 'Not authenticated' });
-    return;
-  }
-
-  try {
-    const payload = jwt.verify(token, JWT_SECRET);
-    res.json({ user: payload });
-  } catch {
-    res.status(401).json({ error: 'Invalid or expired token' });
-  }
+router.get('/me', adminAuth, (_req, res) => {
+  res.json({ user: res.locals.user });
 });
 
 // ─── POST /api/auth/logout ──────────────────────────────────────
 
 router.post('/logout', (_req: Request, res: Response) => {
-  res.clearCookie('agentguard_token');
+  res.clearCookie('agentguard_token', {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+  });
   res.json({ message: 'Logged out' });
 });
 

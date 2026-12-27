@@ -12,7 +12,7 @@ const api = axios.create({
 // Attach JWT token from localStorage if available (essential for cross-domain deployments)
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem('agentguard_token');
-  if (token) {
+  if (token && !config.url?.startsWith('/gateway/')) {
     config.headers.Authorization = `Bearer ${token}`;
   }
   return config;

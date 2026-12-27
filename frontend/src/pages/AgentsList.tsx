@@ -1,16 +1,53 @@
 import { useState, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { agentsApi, approvalsApi, auditApi } from '../lib/api';
+import { agentsApi, approvalsApi, auditApi, gatewayApi } from '../lib/api';
 import type { Agent } from '../lib/api';
 import { StatusBadge } from '../components/StatusBadge';
 import { useSocket } from '../hooks/useSocket';
+
+function GatewayCheck({ apiKey }: { apiKey: string }) {
+  const [tool, setTool] = useState('read_repository');
+  const [checking, setChecking] = useState(false);
+  const [result, setResult] = useState('');
+
+  const check = async () => {
+    setChecking(true);
+    setResult('');
+    try {
+      const { decision, reason } = await gatewayApi.check(apiKey, tool, { simulation: true });
+      setResult(reason ? `${decision} · ${reason}` : decision);
+    } catch {
+      setResult('Gateway check failed. Try again.');
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  return (
+    <div className="mt-4">
+      <p className="mb-2 text-sm text-white/70">
+        Check this key against the policy. This logs a request without running the tool.
+      </p>
+      <div className="flex flex-wrap items-center gap-3">
+        <select className="select-dark" aria-label="Tool to check" value={tool} disabled={checking}
+          onChange={e => { setTool(e.target.value); setResult(''); }}>
+          {['read_repository', 'write_repository', 'delete_repository', 'deploy_production']
+            .map(name => <option key={name} value={name}>{name}</option>)}
+        </select>
+        <button className="btn-secondary px-4 py-2 rounded-xl text-sm" disabled={checking}
+          onClick={check}>{checking ? 'Checking…' : 'Check policy'}</button>
+        <output className="font-mono text-sm text-orange-300">{result}</output>
+      </div>
+    </div>
+  );
+}
 
 export function AgentsList() {
   const queryClient = useQueryClient();
   const [showCreate, setShowCreate] = useState(false);
   const [newAgent, setNewAgent] = useState({ name: '', owner: '', role: 'reader' });
-  const [createdKey, setCreatedKey] = useState<string | null>(null);
+  const [created, setCreated] = useState<{ id: string; name: string; apiKey: string } | null>(null);
 
   // Real-time updates via WebSocket
   const onAgentStatus = useCallback((data: { agentId: string; status: string }) => {
@@ -53,7 +90,7 @@ export function AgentsList() {
     e.preventDefault();
     try {
       const result = await agentsApi.create(newAgent);
-      setCreatedKey(result.apiKey);
+      setCreated(result);
       setNewAgent({ name: '', owner: '', role: 'reader' });
       queryClient.invalidateQueries({ queryKey: ['agents'] });
     } catch (err) {
@@ -83,10 +120,10 @@ export function AgentsList() {
           <p className="text-white/30 text-sm mt-1">Manage agent lifecycle, monitor health, and trigger the emergency kill switch</p>
         </div>
         <button
-          onClick={() => { setShowCreate(!showCreate); setCreatedKey(null); }}
+          onClick={() => { setShowCreate(!showCreate); setCreated(null); }}
           className="btn-primary px-6 py-2.5 rounded-full text-sm"
         >
-          + Register Agent
+          {showCreate ? 'Close registration' : '+ Register Agent'}
         </button>
       </div>
 
@@ -167,12 +204,13 @@ export function AgentsList() {
             </button>
           </form>
 
-          {createdKey && (
+          {created && (
             <div className="mt-5 p-4 rounded-xl bg-orange-500/5 border border-orange-500/20">
-              <p className="text-orange-400 text-sm font-semibold mb-2">⚠️ Save this API key — it cannot be recovered:</p>
+              <p className="text-orange-400 text-sm font-semibold mb-2">Save the key for {created.name} now. It cannot be recovered.</p>
               <code className="block text-xs text-orange-300/80 break-all font-mono bg-black/40 p-3 rounded-lg">
-                {createdKey}
+                {created.apiKey}
               </code>
+              <GatewayCheck key={created.id} apiKey={created.apiKey} />
             </div>
           )}
         </div>

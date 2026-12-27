@@ -43,7 +43,7 @@ router.post('/check', agentAuth, async (req: Request, res: Response) => {
     // This runs BEFORE policy evaluation — a suspended agent is denied
     // within milliseconds regardless of what the policy says.
     const status = await getAgentStatus(agent.id);
-    if (status === 'suspended') {
+    if (agent.status === 'suspended' || status === 'suspended') {
       const latencyMs = Date.now() - startTime;
       const auditLog = await prisma.auditLog.create({
         data: {

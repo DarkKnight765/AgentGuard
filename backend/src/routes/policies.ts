@@ -1,4 +1,6 @@
 import { Router, Request, Response } from 'express';
+import { readFile, stat } from 'node:fs/promises';
+import path from 'node:path';
 import prisma from '../lib/prisma';
 
 const router = Router();
@@ -22,12 +24,20 @@ router.get('/:agentId', async (req: Request, res: Response) => {
       },
     });
 
-    if (!policy) {
-      res.status(404).json({ error: 'No policy found for this agent' });
+    if (policy) {
+      res.json(policy);
       return;
     }
 
-    res.json(policy);
+    // Newly registered agents use the shared policy without a seeded Policy row.
+    const agent = await prisma.agent.findUnique({ where: { id: agentId }, select: { id: true } });
+    if (!agent) {
+      res.status(404).json({ error: 'Agent not found' });
+      return;
+    }
+    const source = path.resolve(__dirname, '../../../policies/base.rego');
+    const [regoSource, info] = await Promise.all([readFile(source, 'utf8'), stat(source)]);
+    res.json({ id: 'base', version: 1, regoSource, updatedAt: info.mtime });
   } catch (err) {
     console.error('[Policies] Fetch error:', err);
     res.status(500).json({ error: 'Internal server error' });

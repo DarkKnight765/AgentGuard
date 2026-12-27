@@ -12,7 +12,7 @@
  *  8. Sub-millisecond kill-switch enforcement on very next call
  */
 
-const rawUrl = (process.env.API_URL || 'http://localhost:3001').trim().replace(/\/+$/, '');
+const rawUrl = (process.env.API_URL || 'http://localhost:5173').trim().replace(/\/+$/, '');
 const API_BASE = rawUrl.endsWith('/api') ? rawUrl : `${rawUrl}/api`;
 
 // Terminal colors
@@ -46,6 +46,8 @@ async function request(path: string, options: RequestInit = {}) {
   const url = `${API_BASE}${path}`;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    ...(!path.startsWith('/gateway/') && process.env.ADMIN_TOKEN
+      ? { Authorization: 'Bearer ' + process.env.ADMIN_TOKEN } : {}),
     ...(options.headers as Record<string, string> || {}),
   };
 
@@ -69,6 +71,9 @@ async function runDemo() {
   console.log(`${DIM}Targeting Gateway API at: ${API_BASE}${RESET}\n`);
 
   try {
+    if (!process.env.ADMIN_TOKEN) {
+      throw new Error('Set ADMIN_TOKEN to a signed-in dashboard session before running the demo.');
+    }
     // ─── STEP 1 ─────────────────────────────────────────────────────────
     logHeader(1, 'Register ResearchAgent (role: reader)');
     const research = await request('/agents', {
@@ -82,7 +87,6 @@ async function runDemo() {
     const researchId = research.id;
     const researchKey = research.apiKey;
     logSuccess(`Agent registered: ${BOLD}${research.name}${RESET} (ID: ${researchId})`);
-    logSuccess(`One-time API Key generated: ${DIM}${researchKey.slice(0, 16)}...${RESET}`);
 
     // ─── STEP 2 ─────────────────────────────────────────────────────────
     logHeader(2, "Call 'read_repository' as ResearchAgent -> Expect ALLOW");

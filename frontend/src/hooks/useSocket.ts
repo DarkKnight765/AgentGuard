@@ -6,10 +6,9 @@ let socket: Socket | null = null;
 
 function getSocket(): Socket {
   if (!socket) {
-    // In production, connect to VITE_API_URL. In local dev, connect to port 3001 or current host.
-    const rawUrl = import.meta.env.VITE_API_URL || (window.location.port === '5173' ? 'http://localhost:3001' : '/');
-    const url = rawUrl.replace(/\/+$/, '');
+    const url = import.meta.env.VITE_API_URL?.replace(/\/+$/, '') || window.location.origin;
     socket = io(url, {
+      auth: done => done({ token: localStorage.getItem('agentguard_token') }),
       autoConnect: true,
       transports: ['websocket', 'polling'],
       withCredentials: true,
