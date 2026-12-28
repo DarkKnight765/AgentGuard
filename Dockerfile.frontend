@@ -3,6 +3,8 @@ WORKDIR /app/frontend
 COPY frontend/package*.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
+COPY policies/base.rego /app/policies/base.rego
+COPY policies/out/policy.wasm /app/policies/out/policy.wasm
 ARG VITE_GOOGLE_CLIENT_ID
 RUN npm run build
 

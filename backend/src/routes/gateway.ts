@@ -12,7 +12,7 @@ const router = Router();
 
 const gatewayCheckSchema = z.object({
   tool: z.string().min(1).max(200),
-  args: z.record(z.any()).optional().default({}),
+  args: z.record(z.string(), z.unknown()).optional().default({}),
 });
 
 // ─── POST /api/gateway/check — Core interception endpoint ──────

@@ -22,15 +22,21 @@
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
-    "express": "^4.21.2",
-    "google-auth-library": "^9.15.1",
+    "express": "^4.22.3",
+    "google-auth-library": "^10.0.0",
     "helmet": "^8.1.0",
     "ioredis": "^5.6.0",
     "jsonwebtoken": "^9.0.2",
     "prisma": "^6.9.0",
     "socket.io": "^4.8.1",
     "uuid": "^11.1.0",
-    "zod": "^3.24.4"
+    "zod": "^4.6.7"
+  },
+  "overrides": {
+    "@prisma/config": {
+      "effect": "3.22.6",
+      "deepmerge-ts": "8.0.0"
+    }
   },
   "devDependencies": {
     "@types/cookie-parser": "^1.4.10",

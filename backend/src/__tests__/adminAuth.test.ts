@@ -5,6 +5,7 @@ process.env.ADMIN_EMAILS = 'owner@example.test';
 process.env.FRONTEND_URL = 'http://localhost:5173';
 
 jest.mock('../lib/prisma', () => ({
+  $queryRaw: jest.fn().mockResolvedValue([]),
   agent: {
     findMany: jest.fn().mockResolvedValue([]),
     findFirst: jest.fn(),
@@ -49,7 +50,7 @@ function login(credential: string) {
   });
 }
 
-test.each(['/agents', '/audit', '/approvals', '/policies/demo', '/auth/me'])(
+test.each(['/agents', '/audit', '/audit/summary', '/approvals', '/policies/demo', '/auth/me'])(
   '%s requires a session', async route => {
     expect((await fetch(root + route)).status).toBe(401);
   },
@@ -71,6 +72,19 @@ test('health reflects the backing services', async () => {
   expect((await fetch(root + '/health')).status).toBe(200);
   (redis.ping as jest.Mock).mockRejectedValueOnce(new Error('offline'));
   expect((await fetch(root + '/health')).status).toBe(503);
+});
+
+test('audit summary restricts periods and returns all buckets when there are no calls', async () => {
+  const { token } = await (await login('owner')).json() as { token: string };
+  const headers = { Authorization: 'Bearer ' + token };
+  const path = root + '/audit/summary?period=';
+  expect((await fetch(path + 'all', { headers })).status).toBe(400);
+  for (const [period, size] of [['24h', 24], ['7d', 7]] as const) {
+    const response = await fetch(path + period, { headers });
+    const buckets = await response.json() as unknown[];
+    expect(buckets).toHaveLength(size);
+    expect(buckets[0]).toMatchObject({ allow: 0, deny: 0, needs_approval: 0, latency: 0 });
+  }
 });
 
 test('new agents show the base policy and missing agents return 404', async () => {

@@ -1,63 +1,33 @@
-import { useState, useEffect } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Layout } from './components/Layout';
-import { Login } from './pages/Login';
-import { AgentsList } from './pages/AgentsList';
-import { AgentDetail } from './pages/AgentDetail';
-import { Approvals } from './pages/Approvals';
-import { ActivityFeed } from './pages/ActivityFeed';
-import { authApi } from './lib/api';
-
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      refetchOnWindowFocus: false,
-      retry: 1,
-    },
-  },
-});
-
-function AppContent() {
-  const [authed, setAuthed] = useState<boolean | null>(null);
-
-  useEffect(() => {
-    authApi.me()
-      .then(() => setAuthed(true))
-      .catch(() => setAuthed(false));
-  }, []);
-
-  if (authed === null) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-surface-950">
-        <div className="text-slate-400">Loading...</div>
-      </div>
-    );
-  }
-
-  if (!authed) {
-    return <Login onLogin={() => setAuthed(true)} />;
-  }
-
-  return (
-    <Routes>
-      <Route element={<Layout />}>
-        <Route path="/agents" element={<AgentsList />} />
-        <Route path="/agents/:id" element={<AgentDetail />} />
-        <Route path="/approvals" element={<Approvals />} />
-        <Route path="/activity" element={<ActivityFeed />} />
-        <Route path="*" element={<Navigate to="/agents" replace />} />
-      </Route>
-    </Routes>
-  );
-}
-
+import { lazy, Suspense, useEffect } from 'react'
+import { Route, Routes, useLocation } from 'react-router-dom'
+import { LoaderCircle } from 'lucide-react'
+import { Landing } from './pages/Landing'
+const Workspace = lazy(() => import('./Workspace'))
 export default function App() {
+  const { pathname, hash } = useLocation()
+  useEffect(() => {
+    const section = document.getElementById(hash.slice(1))
+    if (section) section.scrollIntoView()
+    else window.scrollTo(0, 0)
+    document.title =
+      pathname === '/'
+        ? 'AgentGuard · AI agent permissions'
+        : (pathname.startsWith('/demo') ? 'Demo' : 'Console') + ' · AgentGuard'
+  }, [pathname, hash])
   return (
-    <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
-        <AppContent />
-      </BrowserRouter>
-    </QueryClientProvider>
-  );
+    <Suspense
+      fallback={
+        <div className="centered" role="status">
+          <LoaderCircle className="animate-spin" />
+          Opening workspace…
+        </div>
+      }
+    >
+      <Routes>
+        <Route path="/" element={<Landing />} />
+        <Route path="/demo/*" element={<Workspace key="demo" demo />} />
+        <Route path="/*" element={<Workspace key="live" demo={false} />} />
+      </Routes>
+    </Suspense>
+  )
 }

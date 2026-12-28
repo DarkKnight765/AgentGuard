@@ -1,70 +1,60 @@
-# 🛡️ AgentGuard
+# AgentGuard
 
-A high-performance, developer-first gateway designed to govern AI agents in production. AgentGuard intercepts, audits, and applies policy-based access control to any tool calls made by autonomous agents before they reach your internal APIs.
+AgentGuard is a permission gateway for AI agents. Before running a tool, your application sends the agent’s key, tool name, and arguments to AgentGuard. The gateway checks the agent’s status and role, records the request, and returns a decision.
 
-## Architecture
+[**Explore the interactive demo**](https://agentguard-frontend-1zpy.onrender.com/demo) · [Live site](https://agentguard-frontend-1zpy.onrender.com/) · [Service health](https://agentguard-3pmg.onrender.com/api/health) · [Setup](#getting-started-docker-compose)
 
+![AgentGuard dashboard showing sample traffic, pending requests, and audit events](docs/workspace.png)
+
+## Try a policy decision
+
+Open the [policy playground](https://agentguard-frontend-1zpy.onrender.com/demo/check), keep **Release Pilot** selected, and click **Check policy**. Try each tool to see how a deployer’s permissions work.
+
+| Tool | Decision | What happens |
+| --- | --- | --- |
+| `read_repository` | Allow | The calling application can proceed. |
+| `deploy_production` | Needs approval | A reviewer can inspect the request, then approve or deny it. |
+| `write_repository` | Deny | The application should stop the call. |
+
+The public demo runs the compiled [Rego policy](policies/base.rego) in your browser. It uses sample agents and history, and resets on reload. No account or API key is required. Decisions in the demo stay in your tab.
+
+## Features
+
+- **Agent access.** Register readers and deployers, change their roles, or suspend an agent. A new API key is shown once. Only its hash is stored.
+- **Approval queue.** Review a request’s tool, agent, argument preview, and time. Record an approval or denial and see who reviewed it.
+- **Activity overview.** Compare allowed, denied, and pending review decisions across 24 hourly or seven daily buckets in UTC. The dashboard aggregates the full period independently of audit pagination.
+- **Audit log.** Filter by agent, tool, and decision. Open an event to inspect the original decision, latency, and any subsequent approval.
+- **Live updates.** Socket.IO delivers new requests, reviews, and suspension events to signed-in administrators. The dashboard also refreshes periodically.
+
+## How it works
+
+```mermaid
+flowchart LR
+  A["Agent application"] --> B["Gateway"]
+  B --> C["Agent status and role"]
+  C --> D["OPA WebAssembly"]
+  D --> E["Decision"]
+  E --> F[("PostgreSQL audit log")]
+  E -->|Needs approval| G["Human review"]
+  F --> H["Admin console"]
+  G --> H
 ```
- [ AI agents ]                [ Admin (browser) ]
-       |                              |
-       v                              v
- +---------------------------------------------------+
- |              AgentGuard backend (one service)     |
- |                                                   |
- |  +-----------+   +-----------+   +--------------+ |
- |  |  Gateway  |   |   Redis   |   |   Postgres   | |
- |  | (OPA/WASM |   | (cached   |   | (agents,     | |
- |  |  in-      |<->| policies, |   |  audit log,  | |
- |  |  process) |   |  limits)  |   |  approvals)  | |
- |  +-----------+   +-----------+   +--------------+ |
- +---------------------------------------------------+
-                       |
-                       v
-              [ WebSocket to dashboard ]
-```
 
-AgentGuard acts as an in-process proxy layer between your agents and your backend systems:
+The gateway evaluates permissions. Your application must enforce the response and keep sensitive actions on hold until a reviewer grants approval. Approving a request records a decision without executing the tool. Keep credentials and sensitive payloads out of tool arguments because the gateway stores a preview of up to 500 characters.
 
-1. **Gateway (`/api/gateway/check`)**: Agents send their intended tool call and arguments alongside an API key header.
-2. **Policy Engine**: An in-process Open Policy Agent (OPA) WebAssembly module evaluates the request in sub-millisecond time (<1ms) against compiled Rego rules.
-3. **Approvals**: High-risk actions (e.g., `deploy_production`, `delete_repository`) are quarantined in a pending state. Admins are notified in real-time via WebSocket to approve or deny.
-4. **Audit**: Every decision is logged to Postgres with execution latency metrics for full compliance and live dashboard observation.
+## Tech stack
 
----
+| Layer | Technology |
+| --- | --- |
+| Frontend | React, TypeScript, Vite, Tailwind CSS, shadcn/ui, Lucide |
+| Data and visualization | TanStack Query, Recharts, Socket.IO |
+| API | Node.js, Express, Zod, Prisma |
+| Policy | Open Policy Agent, Rego, WebAssembly |
+| Storage | PostgreSQL on Neon, Redis |
+| Authentication | Google sign-in for administrators, API keys for agents |
+| Deployment and testing | Render, Docker Compose, GitHub Actions, Jest, Playwright |
 
-## Architecture & Scoping Decisions
-
-AgentGuard was intentionally designed around a focused, defensible enforcement primitive rather than drifting into a bloated "agent orchestration platform". Key technical trade-offs include:
-
-### 1. In-Process OPA/WASM vs. Separate OPA Server Daemon
-- **Zero Network Overhead**: Evaluating Rego rules compiled to WebAssembly in-process takes sub-millisecond execution (<1ms) compared to 5–15ms roundtrip latency over HTTP to a sidecar or remote OPA server.
-- **Simplified Operational Footprint**: No separate OPA container to deploy, monitor, health-check, or scale. The single Node.js backend process handles the complete gateway stack.
-
-### 2. Precompiled WASM vs. Runtime Policy Recompilation
-- **Zero Production Compiler Footprint**: Policies are compiled ahead-of-time using `policies/build.sh`. The `opa` compiler executable is never required in production docker images, drastically reducing attack surface and container size.
-- **Deterministic & Immutable**: Eliminates runtime compilation spikes, temp file I/O locks, memory exhaustion risks, and compilation failure modes on critical path API requests. The dashboard displays a read-only policy specification that reflects the verified compiled artifact.
-
-### 3. Redis: The Kill-Switch Invalidation Layer (Not Just "Speed")
-- **Instant Kill Switch**: Suspending an agent via `PATCH /api/agents/:id` updates Postgres and writes through to Redis (`agent:{id}:status`) immediately. The gateway inspects Redis on the agent's very next call and denies access in milliseconds—bypassing both the database and the OPA policy engine entirely.
-- **Volatile Counter Management**: High-velocity daily call counters (`agent:{id}:calls:{date}`) live in Redis with a 48h TTL, avoiding write contention and table bloat in Postgres.
-
-### 4. Deliberately Out of Scope
-- **No Agent Orchestration / DAG Scheduling**: AgentGuard is an interception gateway and control plane, not a workflow engine (like LangGraph, CrewAI, or Temporal).
-- **No Complex Billing/Cost Systems**: Volatile call counters fulfill runtime operational throttling without introducing billing engine complexity.
-- **No Agent-to-Agent Permission Chains**: Focus is placed on human-to-agent governance, role isolation, and auditability.
-
----
-
-## Tech Stack
-
-- **Backend**: Node.js, Express, TypeScript, Prisma (Postgres), Redis (`ioredis`)
-- **Policy Engine**: Open Policy Agent (`@open-policy-agent/opa-wasm`), precompiled Rego
-- **Frontend**: React, Vite, TailwindCSS v3, TanStack React Query, Recharts, Socket.io
-- **Auth**: Google OAuth (`google-auth-library`), JWT sessions, Agent API Keys (SHA-256 hashed at rest)
-
----
-
-## Live Demo Walkthrough
+## Backend walkthrough
 
 The eight-step walkthrough creates two agents and audit records. Use a test database. Sign in with Google and supply a valid dashboard session in the `ADMIN_TOKEN` environment variable for the demo process. Keep session values out of source control and shell history. The demo targets the dashboard proxy at `http://localhost:5173` by default. Set `API_URL` to select a different endpoint.
 
@@ -130,7 +120,7 @@ npx prisma generate
 node --env-file=../.env node_modules/prisma/build/index.js migrate deploy
 npm run dev
 ```
-Use Node 22 or newer. Run `npm test -- --runInBand` from `backend` to check policy and admin access rules.
+Use Node 22.12 or newer. Run `npm test -- --runInBand` from `backend` to check policy and admin access rules.
 
 ### 3. Frontend
 Set `VITE_GOOGLE_CLIENT_ID` in `frontend/.env` to match the backend OAuth client. The Vite proxy reads the API port from the root `.env`.
@@ -139,6 +129,8 @@ cd frontend
 npm ci
 npm run dev
 ```
+
+Open `/demo` on the Vite server to use the sample workspace without a backend. To run the browser suite, build with `npm run build`, install Chromium with `npx playwright install chromium`, then run `npm test`.
 
 ---
 
@@ -185,6 +177,6 @@ Policies are written in [Rego](https://www.openpolicyagent.org/docs/latest/polic
    cd policies
    ./build.sh
    ```
-3. Restart the backend to load the new `policy.wasm` file.
+3. Restart the backend and rebuild the frontend so the public demo and the gateway use the same policy.
 
 *Note: OPA is only required at build time. The production backend relies solely on the precompiled `.wasm` artifact.*
