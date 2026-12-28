@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { useMutation, useQuery } from '@tanstack/react-query'
-import { ArrowRight, ChevronLeft, ChevronRight, Search, Check, X, Clock3 } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
+import { ArrowRight, ChevronLeft, ChevronRight, Search } from 'lucide-react'
 import {
   Avatar,
   Drawer,
@@ -11,60 +11,12 @@ import {
   Loading,
   Status,
   useAgents,
-  useRefresh,
 } from '../components/Common'
-import { Button } from '../components/ui/button'
 import { Input } from '../components/ui/input'
-import type { Approval, AuditLog } from '../lib/api'
-import { prettyTime, since, useWorkspace, type Choice } from '../lib/workspace'
-function EventFields({ row }: { row: AuditLog }) {
-  const { base } = useWorkspace()
-  let args = row.argsSummary
-  try {
-    args = JSON.stringify(JSON.parse(args), null, 2)
-  } catch {
-    /* Older entries may contain a truncated preview. */
-  }
-  return (
-    <>
-      <dl className="fields">
-        <div>
-          <dt>Agent</dt>
-          <dd>
-            <Link className="text-link" to={base + '/agents/' + row.agentId}>
-              {row.agent?.name || row.agentId} <ArrowRight size={14} />
-            </Link>
-          </dd>
-        </div>
-        <div>
-          <dt>Tool</dt>
-          <dd>
-            <code>{row.tool}</code>
-          </dd>
-        </div>
-        <div>
-          <dt>Decision</dt>
-          <dd>
-            <Status value={row.decision} />
-          </dd>
-        </div>
-        <div>
-          <dt>Latency</dt>
-          <dd>{row.latencyMs} ms</dd>
-        </div>
-        <div>
-          <dt>Requested</dt>
-          <dd>{new Date(row.createdAt).toLocaleString()}</dd>
-        </div>
-      </dl>
-      <h3 className="text-sm font-medium">Arguments preview</h3>
-      <pre className="code-block">{args || '{}'}</pre>
-      {row.argsSummary?.length >= 500 && (
-        <p className="error">This preview may be truncated at 500 characters.</p>
-      )}
-    </>
-  )
-}
+import type { AuditLog } from '../lib/api'
+import { prettyTime, since, useWorkspace } from '../lib/workspace'
+import { EventFields } from '../components/EventFields'
+
 export function Events({ agentId, compact = false }: { agentId?: string; compact?: boolean }) {
   const { api, base } = useWorkspace()
   const agents = useAgents()
@@ -235,6 +187,7 @@ export function Events({ agentId, compact = false }: { agentId?: string; compact
     </section>
   )
 }
+
 export function Activity() {
   return (
     <>
@@ -243,152 +196,6 @@ export function Activity() {
         subtitle="Inspect tool calls and their original policy decisions."
       />
       <Events agentId={new URLSearchParams(location.search).get('agent') || undefined} />
-    </>
-  )
-}
-export function Approvals() {
-  const { api, demo } = useWorkspace()
-  const refresh = useRefresh()
-  const initial = new URLSearchParams(location.search).get('status')
-  const [status, select] = useState(
-    initial === 'approved' || initial === 'denied' || initial === 'expired' ? initial : 'pending',
-  )
-  const [detail, open] = useState<Approval>()
-  const [notice, notify] = useState('')
-  const query = useQuery({
-    queryKey: ['data', 'approvals', status],
-    queryFn: () => api.approvals(status),
-  })
-  const [target, locate] = useState(() => new URLSearchParams(location.search).get('request'))
-  useEffect(() => {
-    if (target && query.data) {
-      open(query.data.find((r) => r.id === target))
-      locate(null)
-    }
-  }, [query.data, target])
-  const decide = useMutation({
-    mutationFn: (choice: Choice) => api.decide(detail!.id, choice),
-    onSuccess: (r) => {
-      notify('Request ' + r.status + '.')
-      open(undefined)
-    },
-    onSettled: refresh,
-  })
-  const current = query.data?.find((a) => a.id === detail?.id)
-  return (
-    <>
-      <Heading title="Approvals" subtitle="Review requests that require human authorization." />
-      <section className="panel">
-        <div className="segments" aria-label="Approval status">
-          {(demo
-            ? ['pending', 'approved', 'denied']
-            : ['pending', 'approved', 'denied', 'expired']
-          ).map((s) => (
-            <button
-              key={s}
-              aria-pressed={status === s}
-              onClick={() => {
-                select(s)
-                notify('')
-              }}
-            >
-              {s}
-            </button>
-          ))}
-        </div>
-        {notice && (
-          <p role="status" className="notice">
-            {notice}
-          </p>
-        )}
-        {query.isPending ? (
-          <Loading />
-        ) : query.isError ? (
-          <Failed retry={query.refetch} />
-        ) : query.data.length ? (
-          query.data.map((item) => (
-            <button
-              key={item.id}
-              className="approval-row"
-              onClick={() => {
-                decide.reset()
-                open(item)
-              }}
-            >
-              <Avatar name={item.auditLog.agent.name} />
-              <span className="min-w-0">
-                <strong>{item.auditLog.agent.name}</strong>
-                <code className="truncate block">{item.auditLog.tool}</code>
-              </span>
-              <span className="time">
-                <Clock3 size={14} />
-                {prettyTime(item.createdAt)}
-              </span>
-              <Status value={item.status} />
-              <ChevronRight size={16} />
-            </button>
-          ))
-        ) : (
-          <Empty>No {status} requests.</Empty>
-        )}
-      </section>
-      {detail && (
-        <Drawer
-          locked={decide.isPending}
-          title="Review request"
-          description={
-            demo
-              ? 'Demo decisions stay in this tab. No tool will run.'
-              : 'Approval lets the requesting client run this action once before the deadline.'
-          }
-          close={() => open(undefined)}
-        >
-          <EventFields row={detail.auditLog} />
-          {detail.expiresAt && detail.status !== 'denied' && (
-            <p>Claim deadline · {new Date(detail.expiresAt).toLocaleString()}</p>
-          )}
-          {current?.claimedAt && (
-            <p>Claimed by the agent · {new Date(current.claimedAt).toLocaleString()}</p>
-          )}
-          {detail.status === 'expired' ? (
-            <p>The agent must submit a new request.</p>
-          ) : detail.status === 'pending' ? (
-            current ? (
-              <div className="flex gap-3">
-                <Button
-                  className="flex-1"
-                  disabled={decide.isPending}
-                  onClick={() => decide.mutate('approve')}
-                >
-                  <Check />
-                  Approve
-                </Button>
-                <Button
-                  variant="outline"
-                  className="flex-1"
-                  disabled={decide.isPending}
-                  onClick={() => decide.mutate('deny')}
-                >
-                  <X />
-                  Deny
-                </Button>
-              </div>
-            ) : (
-              <p>This request is no longer pending.</p>
-            )
-          ) : (
-            <p className="text-sm break-all">
-              {detail.status === 'approved' ? 'Approved' : 'Denied'} by {detail.reviewedBy}{' '}
-              {detail.reviewedAt && prettyTime(detail.reviewedAt)}
-            </p>
-          )}
-          {decide.isError && (
-            <p role="alert" className="error">
-              Could not save this decision. Check the latest status before retrying.
-            </p>
-          )}
-        </Drawer>
-      )}
     </>
   )
 }

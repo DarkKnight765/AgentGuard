@@ -1,6 +1,17 @@
 import crypto from 'crypto';
 import { PrismaClient } from '@prisma/client';
 
+// This fixture replaces all data. Only run it on a disposable local database.
+const url = new URL(process.env.DATABASE_URL || 'about:blank');
+if (
+  process.env.NODE_ENV === 'production' ||
+  !['postgres:', 'postgresql:'].includes(url.protocol) ||
+  !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
+  url.searchParams.has('host')
+) {
+  throw new Error('Seeding requires a local PostgreSQL database outside production.');
+}
+
 const prisma = new PrismaClient();
 
 /**

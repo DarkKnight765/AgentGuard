@@ -38,17 +38,7 @@ export function initSocketServer(httpServer: HttpServer): Server {
   return io;
 }
 
-/**
- * Get the Socket.io server instance.
- */
-export function getIO(): Server {
-  if (!io) throw new Error('Socket.io not initialized — call initSocketServer first');
-  return io;
-}
-
 // ─── Event Emission Helpers ─────────────────────────────────────
-// These match the WebSocket events from spec §13:
-//   audit:new, approval:new, approval:resolved, agent:status
 
 export function emitAuditNew(auditLog: AuditLog): void {
   if (io) io.emit('audit:new', auditLog);

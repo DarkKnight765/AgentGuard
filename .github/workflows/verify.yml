@@ -37,7 +37,7 @@ jobs:
           npx prisma generate
           npm run build
           npm test -- --runInBand
-      - name: Exercise the Python client against the local gateway
+      - name: Exercise the Python client and walkthrough against the local gateway
         working-directory: backend
         env:
           DATABASE_URL: postgresql://postgres:local_test@127.0.0.1:5432/postgres
@@ -53,6 +53,7 @@ jobs:
           trap 'kill "$server"' EXIT
           curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "$AGENTGUARD_TEST_URL/api/health"
           python3 -m unittest discover -s ../sdk/python -v
+          API_URL="$AGENTGUARD_TEST_URL" ADMIN_TOKEN="$AGENTGUARD_TEST_ADMIN" npm run demo
       - name: Build and test the console
         working-directory: frontend
         run: |

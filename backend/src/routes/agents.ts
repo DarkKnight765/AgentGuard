@@ -7,6 +7,11 @@ import { emitAgentStatus } from '../services/socket';
 
 const router = Router();
 
+// Only registration adds the one-time plaintext key. Never return apiKeyHash.
+const publicFields = {
+  id: true, name: true, owner: true, role: true, status: true, createdAt: true,
+} as const;
+
 // ─── Validation Schemas ─────────────────────────────────────────
 
 const createAgentSchema = z.object({
@@ -25,14 +30,7 @@ const updateAgentSchema = z.object({
 router.get('/', async (_req: Request, res: Response) => {
   try {
     const agents = await prisma.agent.findMany({
-      select: {
-        id: true,
-        name: true,
-        owner: true,
-        role: true,
-        status: true,
-        createdAt: true,
-      },
+      select: publicFields,
       orderBy: { createdAt: 'desc' },
     });
     res.json(agents);
@@ -50,14 +48,7 @@ router.get('/:id', async (req: Request, res: Response) => {
   try {
     const agent = await prisma.agent.findUnique({
       where: { id },
-      select: {
-        id: true,
-        name: true,
-        owner: true,
-        role: true,
-        status: true,
-        createdAt: true,
-      },
+      select: publicFields,
     });
 
     if (!agent) {
@@ -87,20 +78,12 @@ router.post('/', async (req: Request, res: Response) => {
   // Generate a high-entropy API key
   const apiKey = crypto.randomBytes(32).toString('hex');
 
-  // SHA-256 hash for storage — deterministic, enables O(1) indexed lookup
   const apiKeyHash = crypto.createHash('sha256').update(apiKey).digest('hex');
 
   try {
     const agent = await prisma.agent.create({
       data: { name, owner, role, apiKeyHash },
-      select: {
-        id: true,
-        name: true,
-        owner: true,
-        role: true,
-        status: true,
-        createdAt: true,
-      },
+      select: publicFields,
     });
 
     // Return the plaintext key once — it cannot be recovered after this
@@ -112,9 +95,6 @@ router.post('/', async (req: Request, res: Response) => {
 });
 
 // ─── PATCH /api/agents/:id — Update role/status ────────────────
-// This is the kill switch entry point: setting status to "suspended"
-// writes through to Redis immediately so the gateway sees it on the
-// agent's very next call (spec §6).
 
 router.patch('/:id', async (req: Request, res: Response) => {
   const parsed = updateAgentSchema.safeParse(req.body);
@@ -135,14 +115,7 @@ router.patch('/:id', async (req: Request, res: Response) => {
     const agent = await prisma.agent.update({
       where: { id },
       data,
-      select: {
-        id: true,
-        name: true,
-        owner: true,
-        role: true,
-        status: true,
-        createdAt: true,
-      },
+      select: publicFields,
     });
 
     // Kill switch: if status changed, write through to Redis immediately

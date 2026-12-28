@@ -6,15 +6,15 @@ __pycache__/
 sdk/python/build/
 sdk/python/*.egg-info/
 
-# Prisma
-backend/node_modules/
-
-# OPA build artifacts (intermediate only — policy.wasm is committed)
+# Keep the compiled runtime policy. Ignore intermediate bundle files.
 policies/bundle.tar.gz
+policies/out/*
+!policies/out/policy.wasm
 
-# Frontend
-frontend/node_modules/
-frontend/dist/
+# Local project notes
+/AGENTGUARD_PROJECT_SPEC.md
+/AGENTGUARD_STUDY_GUIDE.md
+/AGENTGUARD_SYSTEM_ARCHITECTURE.md
 
 # OS
 .DS_Store

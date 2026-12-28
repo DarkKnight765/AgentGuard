@@ -15,9 +15,7 @@ declare global {
 /**
  * Middleware that authenticates an agent via X-API-Key header.
  *
- * Uses SHA-256 hashing for O(1) indexed lookup — API keys are high-entropy
- * random tokens, so bcrypt's slow/salted design is unnecessary here.
- * This is the same approach used by Stripe and GitHub for API key auth.
+ * Look up the hash of the random API key using the database index.
  */
 export async function agentAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
   const apiKey = req.header('X-API-Key');

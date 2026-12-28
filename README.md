@@ -72,27 +72,11 @@ To use the client in your own project, run `python -m pip install ./sdk/python`.
 | Authentication | Google sign-in for administrators, API keys for agents |
 | Deployment and testing | Render, Docker Compose, GitHub Actions, Jest, Playwright |
 
-## Backend walkthrough
+## Where to start in the code
 
-The eight-step walkthrough creates two agents and audit records. Use a test database. Sign in with Google and supply a valid dashboard session in the `ADMIN_TOKEN` environment variable for the demo process. Keep session values out of source control and shell history. The demo targets the dashboard proxy at `http://localhost:5173` by default. Set `API_URL` to select a different endpoint.
+Follow a call through [agent authentication](backend/src/middleware/agentAuth.ts), the [gateway](backend/src/routes/gateway.ts) and the [policy engine](backend/src/services/policyEngine.ts). PostgreSQL stores the agent, the audit record and any approval. Redis keeps the latest agent status and a short-lived daily counter. The dashboard reads its totals from the audit log.
 
-```bash
-# Run against a running backend
-cd backend
-npm run demo
-```
-
-The script executes and validates:
-1. Agent registration and secret key generation
-2. Allowed call execution (`read_repository` for `reader`)
-3. High-risk quarantined action (`delete_repository` flags `needs_approval`)
-4. Human-in-the-loop admin denial
-5. Role isolation with a second agent (`deployer`)
-6. Admin approval, a successful claim and a rejected second claim for `deploy_production`
-7. Emergency kill switch trigger (admin sets status to `suspended`)
-8. Verify the next call is denied and report gateway and round-trip times separately.
-
----
+When a request needs approval, the [reviewer](backend/src/routes/approvals.ts) decides and the [Python client](sdk/python/agentguard.py) submits the original request again to claim it. The database marks the approval as claimed in one conditional update, so only one concurrent caller can succeed.
 
 ## Getting Started (Docker Compose)
 
@@ -108,104 +92,14 @@ The easiest way to run AgentGuard is using Docker Compose. This brings up Postgr
 
 The frontend proxies API and Socket.IO traffic. The backend runs migrations before startup. PostgreSQL 16 and Redis use named volumes. Published ports bind to loopback. If Windows reserves port 3001, set `PORT=3101` in the root `.env`. This leaves the dashboard URL unchanged. Use `docker compose down` to stop the stack and retain data.
 
-In production, set `NODE_ENV=production`, `FRONTEND_URL`, `ADMIN_EMAILS` and a random `JWT_SECRET` of at least 32 characters. Use the same OAuth client for `GOOGLE_CLIENT_ID` and the frontend build variable `VITE_GOOGLE_CLIENT_ID`. Local runs with a missing or placeholder signing secret use an ephemeral key and sessions expire on restart.
-
----
-
-## Render and Neon PostgreSQL
-
-The Render backend uses a private `DATABASE_URL` environment variable. Use a dedicated PostgreSQL database with TLS. A direct Neon connection works for the Prisma migration and the long-running service. Keep its URL out of the frontend and source control. Set `REDIS_URL` to the internal Render Key Value address.
-
-Set `FRONTEND_URL` on the backend to the public dashboard origin and `VITE_API_URL` on the static site to the public API origin without `/api`. Rebuild the static site after changing a Vite variable. Register the dashboard origin with Google. Configure a rewrite from `/*` to `/index.html` for React routes.
-
-The backend build uses `npm ci --include=dev && npx prisma generate && npm run build` in `backend`. Start with `npm run prisma:deploy && node dist/index.js`. Use `/api/health` to confirm the running revision and database connectivity. Never run the destructive demo seed against a live database.
-
-## Local Development
-
-If you prefer to run the services locally without Docker:
-
-### 1. Infrastructure
-You need Postgres and Redis running. You can use the provided `docker-compose.yml` just for infrastructure:
-```bash
-docker compose up -d postgres redis --wait
-```
-
-### 2. Backend
-```bash
-cd backend
-npm ci
-npx prisma generate
-node --env-file=../.env node_modules/prisma/build/index.js migrate deploy
-npm run dev
-```
-Use Node 22.12 or newer. Run `npm test -- --runInBand` from `backend` to check policy and admin access rules.
-
-### 3. Frontend
-Set `VITE_GOOGLE_CLIENT_ID` in `frontend/.env` to match the backend OAuth client. The Vite proxy reads the API port from the root `.env`.
-```bash
-cd frontend
-npm ci
-npm run dev
-```
-
-Open `/demo` on the Vite server to use the sample workspace without a backend. To run the browser suite, build with `npm run build`, install Chromium with `npx playwright install chromium`, then run `npm test`.
-
----
-
 ## Creating Your First Agent
 
 1. Log into the Dashboard.
 2. Navigate to the **Agents** tab and click **+ Register Agent**.
 3. Provide a Name, Owner, and select a Role (e.g., `reader` or `deployer`).
-4. **Important:** Copy the generated `API_KEY`. It is hashed with SHA-256 in the database and cannot be recovered.
+4. Copy the generated API key. It is hashed with SHA-256 in the database and cannot be recovered.
 5. Use **Check policy** before closing registration to try a tool with this key. This records a real audit entry and can queue an approval. It never executes the tool. Suspend the agent and check again to verify the kill switch.
 
----
+## Development and testing
 
-## Testing the Gateway via cURL
-
-You can test the gateway's policy engine using `curl`:
-
-**Allowed Request (Reader role calling a read tool):**
-```bash
-curl -X POST http://localhost:5173/api/gateway/check \
-  -H "X-API-Key: YOUR_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"tool": "read_logs"}'
-```
-
-**Needs Approval Request (Deployer role calling a deploy tool):**
-```bash
-curl -X POST http://localhost:5173/api/gateway/check \
-  -H "X-API-Key: YOUR_DEPLOYER_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"tool":"deploy_production","args":{"service":"checkout","branch":"main"}}'
-```
-After a reviewer approves the request, send the original key, tool, arguments and returned approval ID to the claim endpoint.
-
-```bash
-curl -X POST http://localhost:5173/api/gateway/claim \
-  -H "X-API-Key: YOUR_DEPLOYER_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"approvalId":"YOUR_APPROVAL_ID","tool":"deploy_production","args":{"branch":"main","service":"checkout"}}'
-```
-
-Wait on `needs_approval`. Proceed only on `allow`. Stop on `deny`, timeout or error. Reusing a claimed approval returns `deny`.
-
-**Upgrading from the previous policy** requires applying the included Prisma migration before starting the new API. Old pending requests appear as expired and must be submitted again. Read permissions now use the [explicit tool list](policies/base.rego). Deployments require exactly the service and branch shown above, with `catalog` also supported. Deletion requests accept only `{"repository":"sandbox"}` and require human approval.
-
----
-
-## Modifying Policies
-
-Policies are written in [Rego](https://www.openpolicyagent.org/docs/latest/policy-language/).
-
-1. Edit `policies/base.rego`.
-2. Recompile the policy to WebAssembly (requires the `opa` CLI):
-   ```bash
-   cd policies
-   ./build.sh
-   ```
-3. Restart the backend and rebuild the frontend so the public demo and the gateway use the same policy.
-
-*Note: OPA is only required at build time. The production backend relies solely on the precompiled `.wasm` artifact.*
+The [development guide](docs/development.md) covers native setup, the eight-step gateway walkthrough, API examples, policy compilation and deployment on Render. [GitHub Actions](.github/workflows/verify.yml) checks the backend, Python SDK and browser console on each push to master and pull request.
