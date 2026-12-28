@@ -58,7 +58,7 @@ python sdk/python/example.py
 
 Open **Approvals** in the signed-in console within two minutes and review the request. Approving it lets the Python program print the simulated deployment. Denying it prevents that function from running. The public browser demo stays separate from the live queue.
 
-To use the client in your own project, run `python -m pip install ./sdk/python`. See the [short walkthrough](docs/interview.md) for an explanation of the code, failure cases and local timing results.
+To use the client in your own project, run `python -m pip install ./sdk/python`. The [local benchmark](sdk/python/benchmark.py) measures median, p95 and p99 response times across 100 sequential checks.
 
 ## Tech stack
 
