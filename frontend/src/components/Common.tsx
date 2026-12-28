@@ -65,6 +65,7 @@ export function Status({ value }: { value: string }) {
     deny: 'Denied',
     needs_approval: 'Needs approval',
     pending: 'Pending',
+    expired: 'Expired',
     approved: 'Approved',
     denied: 'Denied',
     active: 'Active',

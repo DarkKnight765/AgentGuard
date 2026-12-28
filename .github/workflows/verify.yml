@@ -10,6 +10,15 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: local_test
+        ports: ["5432:5432"]
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,6 +37,22 @@ jobs:
           npx prisma generate
           npm run build
           npm test -- --runInBand
+      - name: Exercise the Python client against the local gateway
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql://postgres:local_test@127.0.0.1:5432/postgres
+          REDIS_URL: redis://127.0.0.1:6379
+          ADMIN_EMAILS: reviewer@example.test
+          AGENTGUARD_TEST_URL: http://127.0.0.1:3001
+        run: |
+          npm run prisma:deploy
+          export JWT_SECRET="$(openssl rand -hex 32)"
+          export AGENTGUARD_TEST_ADMIN="$(node -p "require('./dist/middleware/adminAuth').signSession({sub:'test', email:process.env.ADMIN_EMAILS})")"
+          node dist/index.js &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "$AGENTGUARD_TEST_URL/api/health"
+          python3 -m unittest discover -s ../sdk/python -v
       - name: Build and test the console
         working-directory: frontend
         run: |

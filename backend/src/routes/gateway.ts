@@ -1,120 +1,107 @@
-import { Router, Request, Response } from 'express';
+import { Router } from 'express';
 import { z } from 'zod';
 import prisma from '../lib/prisma';
 import { agentAuth } from '../middleware/agentAuth';
 import { getAgentStatus, incrementCallCounter } from '../services/redisCache';
-import { emitAuditNew, emitApprovalNew } from '../services/socket';
+import { emitAuditNew, emitApprovalNew, emitApprovalResolved } from '../services/socket';
 import { evaluatePolicy, toDecision } from '../services/policyEngine';
+import { APPROVAL_WINDOW_MS, argumentPreview, requestHash } from '../services/requests';
 
 const router = Router();
-
-// ─── Validation Schema ──────────────────────────────────────────
-
-const gatewayCheckSchema = z.object({
+const checkSchema = z.strictObject({
   tool: z.string().min(1).max(200),
   args: z.record(z.string(), z.unknown()).optional().default({}),
 });
+const claimSchema = checkSchema.extend({ approvalId: z.uuid() });
 
-// ─── POST /api/gateway/check — Core interception endpoint ──────
-//
-// Request lifecycle (spec §5):
-//   1. Agent auth via X-API-Key header
-//   2. Check agent status in Redis — if suspended, deny immediately
-//   3. Evaluate policy via OPA/WASM in-process
-//   4. Write AuditLog row regardless of outcome
-//   5. allow/deny → return immediately
-//   6. needs_approval → create Approval row, emit WebSocket event, return pending
-
-router.post('/check', agentAuth, async (req: Request, res: Response) => {
-  const startTime = Date.now();
+// The server decides. Only the calling application can run the tool.
+router.post('/check', agentAuth, async (req, res) => {
+  const start = Date.now();
   const agent = req.agent!;
-
-  const parsed = gatewayCheckSchema.safeParse(req.body);
+  const parsed = checkSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Validation failed', details: parsed.error.flatten() });
+    res.status(400).json({ error: 'Expected a tool name and an optional arguments object' });
     return;
   }
 
   const { tool, args } = parsed.data;
-  const argsSummary = JSON.stringify(args).substring(0, 500);
-
   try {
-    // Step 1: Check agent status in Redis (kill switch check)
-    // This runs BEFORE policy evaluation — a suspended agent is denied
-    // within milliseconds regardless of what the policy says.
-    const status = await getAgentStatus(agent.id);
-    if (agent.status === 'suspended' || status === 'suspended') {
-      const latencyMs = Date.now() - startTime;
-      const auditLog = await prisma.auditLog.create({
-        data: {
-          agentId: agent.id,
-          tool,
-          argsSummary,
-          decision: 'deny',
-          latencyMs,
-        },
-      });
-      emitAuditNew(auditLog);
-      await incrementCallCounter(agent.id);
+    const suspended = agent.status !== 'active' || await getAgentStatus(agent.id) !== 'active';
+    const decision = suspended ? 'deny' : toDecision(evaluatePolicy({ role: agent.role, tool, args }));
+    const latencyMs = Date.now() - start;
+    const needsReview = decision === 'needs_approval';
 
-      res.json({
-        decision: 'deny',
-        reason: 'Agent is suspended',
-        latencyMs,
-      });
-      return;
-    }
-
-    // Step 2: Evaluate policy via OPA/WASM (in-process, sub-millisecond)
-    const policyResult = evaluatePolicy({
-      role: agent.role,
-      tool,
-      args,
-    });
-    const decision = toDecision(policyResult);
-
-    const latencyMs = Date.now() - startTime;
-
-    // Step 3: Write audit log (every call, regardless of outcome)
-    const auditLog = await prisma.auditLog.create({
+    // One nested write ensures a pending audit event always has a matching request.
+    const { approval, ...audit } = await prisma.auditLog.create({
       data: {
-        agentId: agent.id,
-        tool,
-        argsSummary,
-        decision,
-        latencyMs,
+        agentId: agent.id, tool, decision, latencyMs, argsSummary: argumentPreview(args),
+        approval: needsReview ? {
+          create: {
+            requestHash: requestHash(tool, args),
+            expiresAt: new Date(Date.now() + APPROVAL_WINDOW_MS),
+          },
+        } : undefined,
       },
+      include: { approval: true },
     });
-    emitAuditNew(auditLog);
+    emitAuditNew(audit);
+    if (approval) emitApprovalNew({ ...approval, auditLog: audit });
     await incrementCallCounter(agent.id);
+    res.json({
+      decision, latencyMs, approvalId: approval?.id, expiresAt: approval?.expiresAt,
+      reason: suspended ? 'Agent is suspended' : undefined,
+    });
+  } catch {
+    res.status(503).json({ error: 'Unable to check this request' });
+  }
+});
 
-    // Step 4: Handle decision
-    if (decision === 'needs_approval') {
-      const approval = await prisma.approval.create({
-        data: {
-          auditLogId: auditLog.id,
-        },
-        include: {
-          auditLog: true,
-        },
-      });
-      emitApprovalNew(approval);
-
-      res.json({
-        decision: 'needs_approval',
-        approvalId: approval.id,
-        latencyMs,
-      });
+// Poll with the original key and payload. Only a successful claim returns allow.
+router.post('/claim', agentAuth, async (req, res) => {
+  const parsed = claimSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Expected approvalId and the original tool request' });
+    return;
+  }
+  const { approvalId, tool, args } = parsed.data;
+  const agent = req.agent!;
+  try {
+    // The agent may have been suspended or lost its role while waiting.
+    if (agent.status !== 'active' || await getAgentStatus(agent.id) !== 'active' ||
+        toDecision(evaluatePolicy({ role: agent.role, tool, args })) !== 'needs_approval') {
+      res.json({ decision: 'deny' });
       return;
     }
 
-    res.json({
-      decision,
-      latencyMs,
+    const match = {
+      id: approvalId,
+      requestHash: requestHash(tool, args),
+      auditLog: { agentId: agent.id, tool, agent: { role: agent.role, status: 'active' } },
+      claimedAt: null,
+    };
+    const approval = await prisma.approval.findFirst({
+      where: { ...match, expiresAt: { gt: new Date() } },
+      select: { status: true },
     });
-  } catch (err) {
-    console.error('[Gateway] Check error:', err);
-    res.status(500).json({ error: 'Internal server error' });
+    if (approval?.status === 'pending') {
+      res.json({ decision: 'needs_approval', approvalId });
+      return;
+    }
+    if (approval?.status !== 'approved') {
+      res.json({ decision: 'deny' });
+      return;
+    }
+
+    // Check and mark in the SAME database write. Concurrent retries cannot both win.
+    const now = new Date();
+    const result = await prisma.approval.updateMany({
+      where: { ...match, status: 'approved', expiresAt: { gt: now } },
+      data: { claimedAt: now },
+    });
+    if (result.count === 1) emitApprovalResolved(approvalId, 'claimed');
+    res.json({ decision: result.count === 1 ? 'allow' : 'deny' });
+  } catch {
+    res.status(503).json({ error: 'Unable to claim this request' });
   }
 });
 

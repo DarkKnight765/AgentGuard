@@ -1,121 +1,68 @@
-import fs from 'fs';
-import path from 'path';
-import {
-  initPolicyEngineFromBuffer,
-  evaluatePolicy,
-  toDecision,
-} from '../services/policyEngine';
+import { initPolicyEngine, evaluatePolicy, toDecision } from '../services/policyEngine';
+import { argumentPreview, displayApproval, requestHash } from '../services/requests';
 
-/**
- * Unit tests for the OPA/WASM policy engine.
- *
- * These test the core security logic in isolation — no HTTP server,
- * no Redis, no Postgres. Just the WASM evaluation function against
- * the precompiled base.rego policy.
- *
- * For a project whose entire pitch is "the enforcement has to be right,"
- * these tests are disproportionately high-value.
- */
+beforeAll(async () => { await initPolicyEngine(); });
 
-const WASM_PATH = path.resolve(__dirname, '../../..', 'policies/out/policy.wasm');
+function decide(role: string, tool: string, args: Record<string, unknown> = {}) {
+  return toDecision(evaluatePolicy({ role, tool, args }));
+}
 
-beforeAll(async () => {
-  const wasmBuffer = fs.readFileSync(WASM_PATH);
-  await initPolicyEngineFromBuffer(wasmBuffer);
+const deploy = { service: 'checkout', branch: 'main' };
+const sandbox = { repository: 'sandbox' };
+
+test.each(['reader', 'deployer'])('%s can use only explicitly listed read tools', role => {
+  for (const tool of ['read_repository', 'get_file', 'get_metrics', 'get_config', 'read_logs']) {
+    expect(decide(role, tool)).toBe('allow');
+  }
+  for (const tool of ['read_unknown', 'get_new_tool', 'write_repository', '']) {
+    expect(decide(role, tool)).toBe('deny');
+  }
 });
 
-describe('Policy Engine — base.rego rules', () => {
-  // ─── Reader role ────────────────────────────────────────────
+test.each(['reader', 'deployer'])('%s can only request deletion of the sandbox', role => {
+  expect(decide(role, 'delete_repository', sandbox)).toBe('needs_approval');
+  expect(decide(role, 'delete_repository', { repository: 'production' })).toBe('deny');
+  expect(decide(role, 'delete_repository', { ...sandbox, force: true })).toBe('deny');
+  expect(decide(role, 'delete_repository')).toBe('deny');
+});
 
-  test('reader allowed on read-prefixed tool', () => {
-    const result = evaluatePolicy({ role: 'reader', tool: 'read_repository' });
-    expect(result.allow).toBe(true);
-    expect(toDecision(result)).toBe('allow');
-  });
+test('an unknown role has no permissions', () => {
+  expect(decide('unknown', 'get_file')).toBe('deny');
+  expect(decide('unknown', 'delete_repository', sandbox)).toBe('deny');
+  expect(decide('unknown', 'deploy_production', deploy)).toBe('deny');
+});
 
-  test('reader allowed on get-prefixed tool', () => {
-    const result = evaluatePolicy({ role: 'reader', tool: 'get_file' });
-    expect(result.allow).toBe(true);
-    expect(toDecision(result)).toBe('allow');
-  });
+test.each(['checkout', 'catalog'])('only deployers may request %s from main', service => {
+  const args = { ...deploy, service };
+  expect(decide('deployer', 'deploy_production', args)).toBe('needs_approval');
+  expect(decide('reader', 'deploy_production', args)).toBe('deny');
+});
 
-  test('reader denied on unknown tool', () => {
-    const result = evaluatePolicy({ role: 'reader', tool: 'launch_missiles' });
-    expect(result.allow).toBe(false);
-    expect(result.needs_approval).toBe(false);
-    expect(toDecision(result)).toBe('deny');
-  });
+test.each([
+  {}, { branch: 'main' }, { ...deploy, branch: 'feature' }, { ...deploy, service: 'other' },
+  { ...deploy, force: true }, { ...deploy, branch: ['main'] },
+])('missing, modified or extra deployment fields are denied: %j', args => {
+  expect(decide('deployer', 'deploy_production', args)).toBe('deny');
+});
 
-  test('reader gets needs_approval on delete_repository', () => {
-    const result = evaluatePolicy({ role: 'reader', tool: 'delete_repository' });
-    expect(result.needs_approval).toBe(true);
-    expect(toDecision(result)).toBe('needs_approval');
-  });
+test('the audit preview only preserves known public labels', () => {
+  expect(JSON.parse(argumentPreview({
+    ...deploy, apiKey: 'private', headers: [{ password: 'secret' }], repository: 'private',
+  }))).toEqual({ ...deploy, other: '[redacted]' });
+  expect(argumentPreview({ secret: 'x'.repeat(10000) })).toBe('{"other":"[redacted]"}');
+  expect(argumentPreview({})).toBe('{}');
+});
 
-  // ─── Deployer role ──────────────────────────────────────────
+test('approval identity covers the tool and values regardless of key order', () => {
+  const expected = requestHash('deploy_production', deploy);
+  expect(requestHash('deploy_production', { branch: 'main', service: 'checkout' })).toBe(expected);
+  expect(requestHash('deploy_production', { ...deploy, service: 'catalog' })).not.toBe(expected);
+  expect(requestHash('delete_repository', deploy)).not.toBe(expected);
+});
 
-  test('deployer allowed on read-prefixed tool', () => {
-    const result = evaluatePolicy({ role: 'deployer', tool: 'read_repository' });
-    expect(result.allow).toBe(true);
-    expect(toDecision(result)).toBe('allow');
-  });
-
-  test('deployer allowed on get-prefixed tool', () => {
-    const result = evaluatePolicy({ role: 'deployer', tool: 'get_config' });
-    expect(result.allow).toBe(true);
-    expect(toDecision(result)).toBe('allow');
-  });
-
-  test('deployer needs approval on deploy_production', () => {
-    const result = evaluatePolicy({ role: 'deployer', tool: 'deploy_production' });
-    expect(result.needs_approval).toBe(true);
-    expect(toDecision(result)).toBe('needs_approval');
-  });
-
-  test('deployer needs approval on delete_repository', () => {
-    const result = evaluatePolicy({ role: 'deployer', tool: 'delete_repository' });
-    expect(result.needs_approval).toBe(true);
-    expect(toDecision(result)).toBe('needs_approval');
-  });
-
-  test('deployer denied on unknown tool', () => {
-    const result = evaluatePolicy({ role: 'deployer', tool: 'drop_database' });
-    expect(result.allow).toBe(false);
-    expect(result.needs_approval).toBe(false);
-    expect(toDecision(result)).toBe('deny');
-  });
-
-  // ─── Unknown role ───────────────────────────────────────────
-
-  test('unknown role denied on read tool', () => {
-    const result = evaluatePolicy({ role: 'unknown', tool: 'read_repository' });
-    expect(result.allow).toBe(false);
-    expect(toDecision(result)).toBe('deny');
-  });
-
-  test('unknown role denied on any tool', () => {
-    const result = evaluatePolicy({ role: 'admin', tool: 'deploy_production' });
-    expect(result.allow).toBe(false);
-    // deploy_production only needs_approval for deployer role specifically
-    expect(toDecision(result)).toBe('deny');
-  });
-
-  // ─── Edge cases ─────────────────────────────────────────────
-
-  test('delete_repository needs approval regardless of role', () => {
-    // The rule `needs_approval if { input.tool == "delete_repository" }` has no role guard
-    const readerResult = evaluatePolicy({ role: 'reader', tool: 'delete_repository' });
-    const deployerResult = evaluatePolicy({ role: 'deployer', tool: 'delete_repository' });
-    const unknownResult = evaluatePolicy({ role: 'random', tool: 'delete_repository' });
-
-    expect(readerResult.needs_approval).toBe(true);
-    expect(deployerResult.needs_approval).toBe(true);
-    expect(unknownResult.needs_approval).toBe(true);
-  });
-
-  test('empty tool name is denied', () => {
-    const result = evaluatePolicy({ role: 'reader', tool: '' });
-    expect(result.allow).toBe(false);
-    expect(toDecision(result)).toBe('deny');
-  });
+test('expired requests leave the queue without rewriting previous decisions', () => {
+  const pending = { status: 'pending', expiresAt: new Date(0) };
+  expect(displayApproval(pending).status).toBe('expired');
+  expect(displayApproval({ ...pending, expiresAt: null }).status).toBe('expired');
+  expect(displayApproval({ ...pending, status: 'approved' }).status).toBe('approved');
 });

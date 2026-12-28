@@ -8,12 +8,13 @@ AgentGuard is a permission gateway for AI agents. Before running a tool, your ap
 
 ## Try a policy decision
 
-Open the [policy playground](https://agentguard-frontend-1zpy.onrender.com/demo/check), keep **Release Pilot** selected, and click **Check policy**. Try each tool to see how a deployer’s permissions work.
+Open the [policy playground](https://agentguard-frontend-1zpy.onrender.com/demo/check) and keep **Release Pilot** selected. Choose **feature** and click **Check policy**. Switch to **main** and try again. Open **Review request** to inspect the service and branch.
 
 | Tool | Decision | What happens |
 | --- | --- | --- |
 | `read_repository` | Allow | The calling application can proceed. |
-| `deploy_production` | Needs approval | A reviewer can inspect the request, then approve or deny it. |
+| `deploy_production` from `feature` | Deny | The gateway rejects the branch before creating an approval. |
+| `deploy_production` from `main` | Needs approval | A reviewer can approve a deployer’s request for `checkout` or `catalog`. |
 | `write_repository` | Deny | The application should stop the call. |
 
 The public demo runs the compiled [Rego policy](policies/base.rego) in your browser. It uses sample agents and history, and resets on reload. No account or API key is required. Decisions in the demo stay in your tab.
@@ -21,7 +22,8 @@ The public demo runs the compiled [Rego policy](policies/base.rego) in your brow
 ## Features
 
 - **Agent access.** Register readers and deployers, change their roles, or suspend an agent. A new API key is shown once. Only its hash is stored.
-- **Approval queue.** Review a request’s tool, agent, argument preview, and time. Record an approval or denial and see who reviewed it.
+- **One-time approvals.** Inspect the service and branch, approve or deny a request and see when the client claimed it. The gateway gives the client five minutes from submission to claim an approval.
+- **Python client.** Run a registered function only after permission is granted. The [example](sdk/python/example.py) simulates a deployment with a printout.
 - **Activity overview.** Compare allowed, denied, and pending review decisions across 24 hourly or seven daily buckets in UTC. The dashboard aggregates the full period independently of audit pagination.
 - **Audit log.** Filter by agent, tool, and decision. Open an event to inspect the original decision, latency, and any subsequent approval.
 - **Live updates.** Socket.IO delivers new requests, reviews, and suspension events to signed-in administrators. The dashboard also refreshes periodically.
@@ -37,10 +39,26 @@ flowchart LR
   E --> F[("PostgreSQL audit log")]
   E -->|Needs approval| G["Human review"]
   F --> H["Admin console"]
+  G -->|Approved| I["Client claims the original request"]
+  I -->|Allowed once| J["Client runs its registered tool"]
   G --> H
 ```
 
-The gateway evaluates permissions. Your application must enforce the response and keep sensitive actions on hold until a reviewer grants approval. Approving a request records a decision without executing the tool. Keep credentials and sensitive payloads out of tool arguments because the gateway stores a preview of up to 500 characters.
+The gateway decides and the trusted application runs the tool. Keep tool credentials inside the application. An agent that has direct access to those credentials could bypass a permission check.
+
+**Argument previews** show a short list of known service, branch and repository labels. All other argument fields, including nested objects, are replaced with a single `[redacted]` marker before new audit records are stored. Older records are unchanged. Never put secrets in tool names or arguments.
+
+## Run the Python example
+
+With Python 3.10+ and a local backend running, register a test **deployer** under **Agents**. Supply its key through the `AGENTGUARD_API_KEY` environment variable. The example uses the standard library and defaults to `http://127.0.0.1:3001`. Set `AGENTGUARD_URL` to the backend origin if needed.
+
+```sh
+python sdk/python/example.py
+```
+
+Open **Approvals** in the signed-in console within two minutes and review the request. Approving it lets the Python program print the simulated deployment. Denying it prevents that function from running. The public browser demo stays separate from the live queue.
+
+To use the client in your own project, run `python -m pip install ./sdk/python`. See the [short walkthrough](docs/interview.md) for an explanation of the code, failure cases and local timing results.
 
 ## Tech stack
 
@@ -70,7 +88,7 @@ The script executes and validates:
 3. High-risk quarantined action (`delete_repository` flags `needs_approval`)
 4. Human-in-the-loop admin denial
 5. Role isolation with a second agent (`deployer`)
-6. Human-in-the-loop admin approval (`deploy_production`)
+6. Admin approval, a successful claim and a rejected second claim for `deploy_production`
 7. Emergency kill switch trigger (admin sets status to `suspended`)
 8. Verify the next call is denied and report gateway and round-trip times separately.
 
@@ -161,9 +179,20 @@ curl -X POST http://localhost:5173/api/gateway/check \
 curl -X POST http://localhost:5173/api/gateway/check \
   -H "X-API-Key: YOUR_DEPLOYER_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"tool": "deploy_production"}'
+  -d '{"tool":"deploy_production","args":{"service":"checkout","branch":"main"}}'
 ```
-*This returns `decision: needs_approval` and an approval ID. You can then approve it in the dashboard.*
+After a reviewer approves the request, send the original key, tool, arguments and returned approval ID to the claim endpoint.
+
+```bash
+curl -X POST http://localhost:5173/api/gateway/claim \
+  -H "X-API-Key: YOUR_DEPLOYER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"approvalId":"YOUR_APPROVAL_ID","tool":"deploy_production","args":{"branch":"main","service":"checkout"}}'
+```
+
+Wait on `needs_approval`. Proceed only on `allow`. Stop on `deny`, timeout or error. Reusing a claimed approval returns `deny`.
+
+**Upgrading from the previous policy** requires applying the included Prisma migration before starting the new API. Old pending requests appear as expired and must be submitted again. Read permissions now use the [explicit tool list](policies/base.rego). Deployments require exactly the service and branch shown above, with `catalog` also supported. Deletion requests accept only `{"repository":"sandbox"}` and require human approval.
 
 ---
 

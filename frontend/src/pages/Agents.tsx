@@ -40,9 +40,19 @@ function Checker({ registered }: { registered?: Agent }) {
   const [id, setId] = useState(registered?.id || params.get('agent') || '')
   const [key, enter] = useState('')
   const [tool, choose] = useState('deploy_production')
+  const [branch, setBranch] = useState('main')
+  const [service, setService] = useState('checkout')
+  const deploy = tool.trim() === 'deploy_production'
+  const deletion = tool.trim() === 'delete_repository'
+  const args: Record<string, string> = deploy
+    ? { service, branch }
+    : deletion
+      ? { repository: 'sandbox' }
+      : {}
   const agent = agents.data?.find((a) => a.id === id) || agents.data?.[0]
   const run = useMutation({
-    mutationFn: () => api.check(demo ? agent!.id : registered?.apiKey || key.trim(), tool.trim()),
+    mutationFn: () =>
+      api.check(demo ? agent!.id : registered?.apiKey || key.trim(), tool.trim(), args),
     onSuccess: refresh,
     gcTime: 0,
   })
@@ -127,6 +137,41 @@ function Checker({ registered }: { registered?: Agent }) {
             </button>
           ))}
         </div>
+        {deploy && (
+          <div className="grid grid-cols-2 gap-3">
+            <label>
+              Service
+              <select
+                value={service}
+                onChange={(e) => {
+                  setService(e.target.value)
+                  run.reset()
+                }}
+              >
+                <option>checkout</option>
+                <option>catalog</option>
+              </select>
+            </label>
+            <label>
+              Branch
+              <select
+                value={branch}
+                onChange={(e) => {
+                  setBranch(e.target.value)
+                  run.reset()
+                }}
+              >
+                <option>main</option>
+                <option>feature</option>
+              </select>
+            </label>
+          </div>
+        )}
+        {deletion && (
+          <p>
+            Target repository <code>sandbox</code>
+          </p>
+        )}
         <Button
           type="submit"
           disabled={!tool.trim() || (!demo && !registered && !key.trim()) || (demo && !agent)}
@@ -152,7 +197,9 @@ function Checker({ registered }: { registered?: Agent }) {
                 ? 'This role can use the requested tool.'
                 : run.data.decision === 'needs_approval'
                   ? 'The request is waiting for a human decision.'
-                  : 'The policy does not permit this tool for this role.')}
+                  : deploy && branch !== 'main'
+                    ? 'Only the main branch can be submitted for deployment approval.'
+                    : 'The policy does not permit this request for this role.')}
           </p>
           {!registered && (
             <Link
@@ -198,13 +245,16 @@ export function Playground() {
             {[
               [
                 'Read operations',
-                'Readers and deployers can call tools starting with read or get.',
+                'Both roles can use listed tools such as read_repository and get_metrics. Other names are denied.',
               ],
               [
                 'Production deploys',
-                'Deployers need approval for deploy_production. Readers are denied.',
+                'Deployers can request approval for checkout or catalog from main. Try feature to see a denial.',
               ],
-              ['Repository deletion', 'Both roles require approval for delete_repository.'],
+              [
+                'Repository deletion',
+                'Both roles can request approval to delete the sandbox repository only.',
+              ],
               [
                 'Default behavior',
                 'Other tools are denied. Suspended agents are denied on every call.',

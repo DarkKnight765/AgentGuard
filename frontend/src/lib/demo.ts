@@ -104,7 +104,7 @@ export function createDemo(): Services {
     'needs_approval',
     4,
     started - 149000,
-    '{"service":"checkout","version":"2.4.0"}',
+    '{"service":"checkout","branch":"main"}',
   )
   record(agents[2], 'get_metrics', 'allow', 1, started - 31000, '{"window":"1h"}')
   logs.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
@@ -127,7 +127,7 @@ export function createDemo(): Services {
     },
     policy: async () => ({
       id: 'base',
-      version: 1,
+      version: 2,
       regoSource: source,
       updatedAt: new Date(started).toISOString(),
     }),
@@ -180,11 +180,11 @@ export function createDemo(): Services {
       }
       return buckets
     },
-    check: async (id, tool) => {
+    check: async (id, tool, args) => {
       const agent = agents.find((a) => a.id === id)
       if (!agent) throw Error('Agent not found')
       engine ??= await loadPolicy(await (await fetch(wasm)).arrayBuffer())
-      const input = { tool, role: agent.role, args: {} }
+      const input = { tool, role: agent.role, args }
       const before = performance.now()
       const suspended = agent.status === 'suspended'
       const decision = suspended
@@ -195,7 +195,7 @@ export function createDemo(): Services {
             ? 'needs_approval'
             : 'deny'
       const latencyMs = Math.round(performance.now() - before)
-      const approvalId = record(agent, tool, decision, latencyMs, Date.now(), '{}')
+      const approvalId = record(agent, tool, decision, latencyMs, Date.now(), JSON.stringify(args))
       return {
         decision,
         latencyMs,

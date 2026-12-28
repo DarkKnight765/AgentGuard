@@ -23,7 +23,7 @@ function EventFields({ row }: { row: AuditLog }) {
   try {
     args = JSON.stringify(JSON.parse(args), null, 2)
   } catch {
-    /* The gateway may truncate arguments. */
+    /* Older entries may contain a truncated preview. */
   }
   return (
     <>
@@ -75,12 +75,13 @@ export function Events({ agentId, compact = false }: { agentId?: string; compact
   const [page, go] = useState(1)
   const [row, inspect] = useState<AuditLog>()
   useEffect(() => {
+    if (search.trim() === tool) return
     const timer = setTimeout(() => {
       apply(search.trim())
       go(1)
     }, 250)
     return () => clearTimeout(timer)
-  }, [search])
+  }, [search, tool])
   const params = {
     page,
     agentId: agent || undefined,
@@ -250,7 +251,7 @@ export function Approvals() {
   const refresh = useRefresh()
   const initial = new URLSearchParams(location.search).get('status')
   const [status, select] = useState(
-    initial === 'approved' || initial === 'denied' ? initial : 'pending',
+    initial === 'approved' || initial === 'denied' || initial === 'expired' ? initial : 'pending',
   )
   const [detail, open] = useState<Approval>()
   const [notice, notify] = useState('')
@@ -279,7 +280,10 @@ export function Approvals() {
       <Heading title="Approvals" subtitle="Review requests that require human authorization." />
       <section className="panel">
         <div className="segments" aria-label="Approval status">
-          {['pending', 'approved', 'denied'].map((s) => (
+          {(demo
+            ? ['pending', 'approved', 'denied']
+            : ['pending', 'approved', 'denied', 'expired']
+          ).map((s) => (
             <button
               key={s}
               aria-pressed={status === s}
@@ -335,12 +339,20 @@ export function Approvals() {
           description={
             demo
               ? 'Demo decisions stay in this tab. No tool will run.'
-              : 'Your decision is recorded for the requester. This console does not run the tool.'
+              : 'Approval lets the requesting client run this action once before the deadline.'
           }
           close={() => open(undefined)}
         >
           <EventFields row={detail.auditLog} />
-          {detail.status === 'pending' ? (
+          {detail.expiresAt && detail.status !== 'denied' && (
+            <p>Claim deadline · {new Date(detail.expiresAt).toLocaleString()}</p>
+          )}
+          {current?.claimedAt && (
+            <p>Claimed by the agent · {new Date(current.claimedAt).toLocaleString()}</p>
+          )}
+          {detail.status === 'expired' ? (
+            <p>The agent must submit a new request.</p>
+          ) : detail.status === 'pending' ? (
             current ? (
               <div className="flex gap-3">
                 <Button

@@ -481,6 +481,7 @@ a.agent-row:focus-visible,
 }
 .segments {
   padding: 15px 20px;
+  flex-wrap: wrap;
   gap: 7px;
 }
 .segments button {

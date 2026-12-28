@@ -55,7 +55,7 @@ export function emitAuditNew(auditLog: AuditLog): void {
 }
 
 export function emitApprovalNew(approval: Approval & { auditLog?: AuditLog }): void {
-  if (io) io.emit('approval:new', approval);
+  if (io) io.emit('approval:new', { id: approval.id, status: approval.status, auditLog: approval.auditLog });
 }
 
 export function emitApprovalResolved(approvalId: string, status: string): void {

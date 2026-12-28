@@ -1,5 +1,18 @@
 import { test, expect } from '@playwright/test'
 
+test('only main goes to approval for the selected deployment service', async ({ page }) => {
+  await page.goto('/demo/check')
+  await page.getByRole('combobox', { name: 'Service' }).selectOption('catalog')
+  await page.getByRole('combobox', { name: 'Branch' }).selectOption('feature')
+  await page.getByRole('button', { name: 'Check policy' }).click()
+  await expect(page.getByRole('status')).toContainText('Denied')
+  await page.getByRole('combobox', { name: 'Branch' }).selectOption('main')
+  await page.getByRole('button', { name: 'Check policy' }).click()
+  await page.getByRole('link', { name: 'Review request' }).click()
+  await expect(page.getByRole('dialog')).toContainText('catalog')
+  await expect(page.getByRole('dialog')).toContainText('main')
+})
+
 test('public playground runs WASM locally and updates the audit trail', async ({ page }) => {
   const requests: string[] = []
   page.on('request', (req) => {

@@ -9,7 +9,7 @@
  *  5. Role separation with second agent
  *  6. Human-in-the-loop Admin Approval
  *  7. Emergency Kill Switch trigger (Suspension)
- *  8. Sub-millisecond kill-switch enforcement on very next call
+ *  8. Kill-switch enforcement on the next call
  */
 
 const rawUrl = (process.env.API_URL || 'http://localhost:5173').trim().replace(/\/+$/, '');
@@ -115,7 +115,7 @@ async function runDemo() {
       headers: { 'X-API-Key': researchKey },
       body: JSON.stringify({
         tool: 'delete_repository',
-        args: { repo: 'production-db-backup' },
+        args: { repository: 'sandbox' },
       }),
     });
 
@@ -157,13 +157,14 @@ async function runDemo() {
 
     // ─── STEP 6 ─────────────────────────────────────────────────────────
     logHeader(6, "Call 'deploy_production' as DeploymentAgent -> NEEDS_APPROVAL, then APPROVE");
+    const deployment = {
+      tool: 'deploy_production',
+      args: { service: 'checkout', branch: 'main' },
+    };
     const call6 = await request('/gateway/check', {
       method: 'POST',
       headers: { 'X-API-Key': deployerKey },
-      body: JSON.stringify({
-        tool: 'deploy_production',
-        args: { env: 'us-east-1-prod', tag: 'v2.4.0' },
-      }),
+      body: JSON.stringify(deployment),
     });
 
     if (call6.decision !== 'needs_approval') {
@@ -178,7 +179,15 @@ async function runDemo() {
 
     if (decision6.status === 'approved') {
       logSuccess(`Admin Decision: ${BOLD}${GREEN}APPROVED${RESET} (Reviewed at: ${new Date(decision6.reviewedAt).toLocaleTimeString()})`);
-      logSuccess(`Agent permitted to proceed with execution.`);
+      const claim = () => request('/gateway/claim', {
+        method: 'POST',
+        headers: { 'X-API-Key': deployerKey },
+        body: JSON.stringify({ ...deployment, approvalId: call6.approvalId }),
+      });
+      if ((await claim()).decision !== 'allow' || (await claim()).decision !== 'deny') {
+        throw new Error('Expected exactly one successful claim');
+      }
+      logSuccess('Claim granted once. A second claim was denied. No tool was executed.');
     } else {
       throw new Error(`Expected approval status 'approved' but got '${decision6.status}'`);
     }
@@ -213,7 +222,7 @@ async function runDemo() {
     if (call8.decision === 'deny' && call8.reason === 'Agent is suspended') {
       logSuccess(`Gateway Decision: ${BOLD}${RED}DENIED${RESET} [Reason: "${call8.reason}"]`);
       console.log(`\n  ${BOLD}${GREEN}🎯 KILL SWITCH VERIFIED: Call was denied in ${call8.latencyMs}ms (internal gateway latency, total roundtrip ${t8DurationMs}ms)!${RESET}`);
-      console.log(`  ${DIM}Intercepted immediately at Redis status check before reaching OPA policy engine.${RESET}`);
+      console.log(`  ${DIM}Blocked at the agent status check before reaching the policy engine.${RESET}`);
     } else {
       throw new Error(`Expected kill switch deny but got: ${JSON.stringify(call8)}`);
     }

@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import prisma from '../lib/prisma';
+import { displayApproval } from '../services/requests';
 
 const router = Router();
 
@@ -80,7 +81,7 @@ router.get('/', async (req: Request, res: Response) => {
             select: { id: true, name: true, role: true },
           },
           approval: {
-            select: { id: true, status: true },
+            select: { id: true, status: true, expiresAt: true, claimedAt: true },
           },
         },
         orderBy: { createdAt: 'desc' },
@@ -91,7 +92,9 @@ router.get('/', async (req: Request, res: Response) => {
     ]);
 
     res.json({
-      data: logs,
+      data: logs.map(log => ({
+        ...log, approval: log.approval && displayApproval(log.approval),
+      })),
       pagination: {
         page,
         pageSize: PAGE_SIZE,

@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import prisma from '../lib/prisma';
+import { displayApproval } from '../services/requests';
 import { emitApprovalResolved } from '../services/socket';
 
 const router = Router();
@@ -16,14 +17,17 @@ const decideSchema = z.object({
 router.get('/', async (req: Request, res: Response) => {
   const status = req.query.status as string | undefined;
 
-  const where: any = {};
-  if (status && ['pending', 'approved', 'denied'].includes(status)) {
-    where.status = status;
-  }
+  const now = new Date();
+  const where = status === 'pending'
+    ? { status, expiresAt: { gt: now } }
+    : status === 'expired'
+      ? { status: 'pending', OR: [{ expiresAt: null }, { expiresAt: { lte: now } }] }
+      : status === 'approved' || status === 'denied' ? { status } : {};
 
   try {
     const approvals = await prisma.approval.findMany({
       where,
+      omit: { requestHash: true },
       include: {
         auditLog: {
           include: {
@@ -36,7 +40,7 @@ router.get('/', async (req: Request, res: Response) => {
       orderBy: { createdAt: 'desc' },
     });
 
-    res.json(approvals);
+    res.json(approvals.map(displayApproval));
   } catch (err) {
     console.error('[Approvals] List error:', err);
     res.status(500).json({ error: 'Internal server error' });
@@ -59,7 +63,8 @@ router.post('/:id/decide', async (req: Request, res: Response) => {
 
   try {
     const approval = await prisma.approval.update({
-      where: { id, status: 'pending' },
+      where: { id, status: 'pending', expiresAt: { gt: new Date() } },
+      omit: { requestHash: true },
       data: {
         status,
         reviewedBy: res.locals.user.email,

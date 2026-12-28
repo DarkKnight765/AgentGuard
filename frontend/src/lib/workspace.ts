@@ -14,7 +14,7 @@ export interface Services {
   decide: (id: string, choice: Choice) => Promise<Approval>
   audit: (filters: Filters) => Promise<AuditResponse>
   summary: (period: Period) => Promise<Bucket[]>
-  check: (keyOrId: string, tool: string) => Promise<Check>
+  check: (keyOrId: string, tool: string, args: Record<string, string>) => Promise<Check>
 }
 export const live: Services = {
   agents: agentsApi.list,

@@ -3,42 +3,6 @@ import { PrismaClient } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
-// The base Rego policy source (from spec §11).
-// Stored in the Policy table for display purposes in the dashboard.
-const BASE_REGO = `package agentguard
-
-default allow = false
-default needs_approval = false
-
-# Readers can call anything prefixed "read" or "get"
-allow {
-  input.role == "reader"
-  startswith(input.tool, "read")
-}
-
-allow {
-  input.role == "reader"
-  startswith(input.tool, "get")
-}
-
-# Deployers can read freely, but risky actions need approval
-allow {
-  input.role == "deployer"
-  startswith(input.tool, "read")
-}
-
-needs_approval {
-  input.role == "deployer"
-  input.tool == "deploy_production"
-}
-
-needs_approval {
-  input.tool == "delete_repository"
-}
-
-# Everything not explicitly allowed or flagged for approval is denied by default.
-`;
-
 /**
  * Generate an API key and its SHA-256 hash.
  */
@@ -66,12 +30,6 @@ async function seed() {
       owner: 'research-team',
       role: 'reader',
       apiKeyHash: researchKey.hash,
-      policies: {
-        create: {
-          regoSource: BASE_REGO,
-          version: 1,
-        },
-      },
     },
   });
 
@@ -84,12 +42,6 @@ async function seed() {
       owner: 'platform-team',
       role: 'deployer',
       apiKeyHash: deployKey.hash,
-      policies: {
-        create: {
-          regoSource: BASE_REGO,
-          version: 1,
-        },
-      },
     },
   });
 

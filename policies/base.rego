@@ -3,35 +3,27 @@ package agentguard
 default allow = false
 default needs_approval = false
 
-# Readers can call anything prefixed "read" or "get"
+# A tool must be explicitly listed. A name starting with "read" is not enough.
 allow if {
-  input.role == "reader"
-  startswith(input.tool, "read")
+  input.role in {"reader", "deployer"}
+  input.tool in {
+    "read_repository", "read_logs", "read_config", "get_file",
+    "get_metrics", "get_issues", "get_status", "get_config",
+  }
 }
 
-allow if {
-  input.role == "reader"
-  startswith(input.tool, "get")
-}
-
-# Deployers can read freely, but risky actions need approval
-allow if {
-  input.role == "deployer"
-  startswith(input.tool, "read")
-}
-
-allow if {
-  input.role == "deployer"
-  startswith(input.tool, "get")
-}
-
+# Only these two fields are reviewed. Reject hidden options such as force.
 needs_approval if {
   input.role == "deployer"
   input.tool == "deploy_production"
+  input.args.branch == "main"
+  input.args.service in {"checkout", "catalog"}
+  count(input.args) == 2
 }
 
 needs_approval if {
+  input.role in {"reader", "deployer"}
   input.tool == "delete_repository"
+  input.args.repository == "sandbox"
+  count(input.args) == 1
 }
-
-# Everything not explicitly allowed or flagged for approval is denied by default.

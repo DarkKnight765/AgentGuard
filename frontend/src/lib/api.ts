@@ -126,6 +126,8 @@ export interface Approval {
   status: string
   reviewedBy: string | null
   reviewedAt: string | null
+  expiresAt?: string | null
+  claimedAt?: string | null
   createdAt: string
   auditLog: AuditLog & { agent: { id: string; name: string; role: string } }
 }

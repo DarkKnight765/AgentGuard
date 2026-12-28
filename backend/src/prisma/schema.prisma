@@ -54,6 +54,9 @@ model Approval {
   reviewedBy String?
   reviewedAt DateTime?
   createdAt  DateTime  @default(now())
+  requestHash String?  // Older review-only approvals have no grant.
+  expiresAt   DateTime?
+  claimedAt   DateTime?
 
   @@index([status])
 }
