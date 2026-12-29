@@ -1,105 +1,99 @@
 # AgentGuard
 
-AgentGuard is a permission gateway for AI agents. Before running a tool, your application sends the agent’s key, tool name, and arguments to AgentGuard. The gateway checks the agent’s status and role, records the request, and returns a decision.
+AgentGuard controls which tools an AI agent can use. A release assistant can read logs immediately, must get human approval to deploy from `main`, and cannot deploy from a feature branch. Your application asks AgentGuard for permission before it runs the tool.
 
-[**Explore the interactive demo**](https://agentguard-frontend-1zpy.onrender.com/demo) · [Live site](https://agentguard-frontend-1zpy.onrender.com/) · [Service health](https://agentguard-3pmg.onrender.com/api/health) · [Setup](#getting-started-docker-compose)
+[**Try the demo**](https://agentguard-frontend-1zpy.onrender.com/demo) · [Open the dashboard](https://agentguard-frontend-1zpy.onrender.com/) · [Run locally](#getting-started-docker-compose) · [API health](https://agentguard-3pmg.onrender.com/api/health)
 
-![AgentGuard dashboard showing sample traffic, pending requests, and audit events](docs/workspace.png)
+![AgentGuard dashboard showing sample traffic, pending approvals and recent audit events](docs/workspace.png)
 
-## Try a policy decision
+## Try a deployment
 
-Open the [policy playground](https://agentguard-frontend-1zpy.onrender.com/demo/check) and keep **Release Pilot** selected. Choose **feature** and click **Check policy**. Switch to **main** and try again. Open **Review request** to inspect the service and branch.
+Open the [policy playground](https://agentguard-frontend-1zpy.onrender.com/demo/check) and select **Release Pilot**. Choose `deploy_production` and the `checkout` service. Click **Check policy** with the branch set to `feature`, then switch to `main` and try again.
 
-| Tool | Decision | What happens |
+| Request | Decision | What happens next |
 | --- | --- | --- |
-| `read_repository` | Allow | The calling application can proceed. |
-| `deploy_production` from `feature` | Deny | The gateway rejects the branch before creating an approval. |
-| `deploy_production` from `main` | Needs approval | A reviewer can approve a deployer’s request for `checkout` or `catalog`. |
-| `write_repository` | Deny | The application should stop the call. |
+| `read_repository` | Allow | The application can run the function. |
+| Deploy `checkout` from `feature` | Deny | The request stops before it reaches a reviewer. |
+| Deploy `checkout` from `main` | Needs approval | A reviewer can inspect the service and branch. |
 
-The public demo runs the compiled [Rego policy](policies/base.rego) in your browser. It uses sample agents and history, and resets on reload. No account or API key is required. Decisions in the demo stay in your tab.
+Select **Review request**, approve the deployment, then open **Audit log** to see the original decision alongside the review.
+
+The demo runs the same compiled policy as the API using sample agents in your browser. It needs no account, runs no deployment and resets when you reload the page.
 
 ## Features
 
-- **Agent access.** Register readers and deployers, change their roles, or suspend an agent. A new API key is shown once. Only its hash is stored.
-- **One-time approvals.** Inspect the service and branch, approve or deny a request and see when the client claimed it. The gateway gives the client five minutes from submission to claim an approval.
-- **Python client.** Run a registered function only after permission is granted. The [example](sdk/python/example.py) simulates a deployment with a printout.
-- **Activity overview.** Compare allowed, denied, and pending review decisions across 24 hourly or seven daily buckets in UTC. The dashboard aggregates the full period independently of audit pagination.
-- **Audit log.** Filter by agent, tool, and decision. Open an event to inspect the original decision, latency, and any subsequent approval.
-- **Live updates.** Socket.IO delivers new requests, reviews, and suspension events to signed-in administrators. The dashboard also refreshes periodically.
+- **Role-based permissions.** The [default policy](policies/base.rego) covers **10 tools**. Readers and deployers can use eight read tools and request approval to delete the `sandbox` repository. Only deployers can request production deployments for `checkout` or `catalog`.
+- **Agent suspension.** Suspend an agent from the dashboard to block new requests, including reads. Resume it later without losing its history.
+- **One-time approvals.** An approval is valid for the original agent, tool and arguments. The client has **five minutes from submission** to claim it once.
+- **Live dashboard.** Follow requests and reviews as they arrive. Compare activity over 24 hours or seven days and filter the audit log by agent, tool or decision.
+- **Python SDK.** Register the functions an agent may request. The client waits for approval when needed and stops on denial, timeout or error.
 
 ## How it works
 
 ```mermaid
-flowchart LR
-  A["Agent application"] --> B["Gateway"]
-  B --> C["Agent status and role"]
-  C --> D["OPA WebAssembly"]
-  D --> E["Decision"]
-  E --> F[("PostgreSQL audit log")]
-  E -->|Needs approval| G["Human review"]
-  F --> H["Admin console"]
-  G -->|Approved| I["Client claims the original request"]
-  I -->|Allowed once| J["Client runs its registered tool"]
-  G --> H
+flowchart TD
+  A["Python application"] --> B["Gateway checks the agent and evaluates the policy"]
+  B --> C["Record the decision in PostgreSQL"]
+  C -->|Allow| D["Application runs the registered function"]
+  C -->|Deny| E["Stop"]
+  C -->|Needs approval| F["Administrator reviews the request"]
+  F -->|Denied| E
+  F -->|Approved| G["Client claims the original request"]
+  G -->|Valid and unused| D
+  G -->|Expired, changed or already used| E
 ```
 
-The gateway decides and the trusted application runs the tool. Keep tool credentials inside the application. An agent that has direct access to those credentials could bypass a permission check.
+The [gateway](backend/src/routes/gateway.ts) identifies the agent by its API key, checks its status and evaluates the [compiled Rego policy](backend/src/services/policyEngine.ts). PostgreSQL stores the decision and any pending approval. Redis caches the agent’s status. Socket.IO tells the dashboard when records change.
 
-**Argument previews** show a short list of known service, branch and repository labels. All other argument fields, including nested objects, are replaced with a single `[redacted]` marker before new audit records are stored. Older records are unchanged. Never put secrets in tool names or arguments.
+When an [administrator approves](backend/src/routes/approvals.ts), the [Python client](sdk/python/agentguard.py) must still claim that approval. The gateway checks permissions again and marks the approval used in one database update. If two callers try at once, only one can succeed.
+
+**Keep tool credentials in your application.** AgentGuard can only control calls routed through the gateway. The audit log keeps selected service, branch and repository labels and redacts other argument fields. Keep secrets out of tool names and arguments.
+
+## Tech stack
+
+| Layer | Technologies |
+| --- | --- |
+| Dashboard | React, TypeScript, Vite, Tailwind CSS, shadcn/ui, TanStack Query, Recharts |
+| API and live updates | Node.js, Express, TypeScript, Zod, Socket.IO |
+| Policy and client | Open Policy Agent (OPA), Rego, WebAssembly, Python |
+| Storage | PostgreSQL on Neon, Prisma, Redis |
+| Authentication | Google sign-in for administrators, API keys for agents |
+| Hosting | Render, Docker Compose for local development |
+
+## Getting Started (Docker Compose)
+
+1. In a fresh checkout, copy [`.env.example`](.env.example) to `.env`. Set `GOOGLE_CLIENT_ID` and register `http://localhost:5173` as an allowed JavaScript origin for that OAuth client. Set `ADMIN_EMAILS` to the comma-separated list of verified accounts that can sign in.
+2. Start Docker with Linux containers and run these commands from the repository root.
+
+   ```sh
+   docker compose up -d --build --wait
+   docker compose ps
+   ```
+
+3. Open [the dashboard](http://localhost:5173), sign in with Google and check [API health](http://localhost:5173/api/health) to confirm PostgreSQL and Redis are available.
+
+Docker Compose starts PostgreSQL, Redis, the Node.js API and the React dashboard served by Nginx. The API applies database migrations on startup. If port 3001 is unavailable, set `PORT=3101` in `.env`. The dashboard URL stays the same. Use `docker compose down` to stop the services and keep the data.
+
+## Creating Your First Agent
+
+1. Open **Agents → Register agent**. Enter a name and owner, choose `deployer` and select **Create agent**.
+2. Save the API key privately. The dashboard shows it once and the database stores only its SHA-256 hash.
+3. Optionally, try **Check policy** before closing the dialog. This records a real request and may create an approval. It never runs the tool.
 
 ## Run the Python example
 
-With Python 3.10+ and a local backend running, register a test **deployer** under **Agents**. Supply its key through the `AGENTGUARD_API_KEY` environment variable. The example uses the standard library and defaults to `http://127.0.0.1:3001`. Set `AGENTGUARD_URL` to the backend origin if needed.
+With Python 3.10+ and the local API running, set `AGENTGUARD_API_KEY` to the deployer’s key in your environment. The [example](sdk/python/example.py) uses `http://127.0.0.1:3001` by default. Set `AGENTGUARD_URL` if you changed the API port.
 
 ```sh
 python sdk/python/example.py
 ```
 
-Open **Approvals** in the signed-in console within two minutes and review the request. Approving it lets the Python program print the simulated deployment. Denying it prevents that function from running. The public browser demo stays separate from the live queue.
+Open **Approvals** in the signed-in dashboard and approve the new request within the client’s default two-minute wait. After a successful claim, the example prints the following message.
 
-To use the client in your own project, run `python -m pip install ./sdk/python`. The [local benchmark](sdk/python/benchmark.py) measures median, p95 and p99 response times across 100 sequential checks.
+```text
+Simulation only. Would deploy checkout from main.
+```
 
-## Tech stack
+Run the example again and deny the request to see the client block the function. The public demo uses its own sample queue.
 
-| Layer | Technology |
-| --- | --- |
-| Frontend | React, TypeScript, Vite, Tailwind CSS, shadcn/ui, Lucide |
-| Data and visualization | TanStack Query, Recharts, Socket.IO |
-| API | Node.js, Express, Zod, Prisma |
-| Policy | Open Policy Agent, Rego, WebAssembly |
-| Storage | PostgreSQL on Neon, Redis |
-| Authentication | Google sign-in for administrators, API keys for agents |
-| Deployment and testing | Render, Docker Compose, GitHub Actions, Jest, Playwright |
-
-## Where to start in the code
-
-Follow a call through [agent authentication](backend/src/middleware/agentAuth.ts), the [gateway](backend/src/routes/gateway.ts) and the [policy engine](backend/src/services/policyEngine.ts). PostgreSQL stores the agent, the audit record and any approval. Redis keeps the latest agent status and a short-lived daily counter. The dashboard reads its totals from the audit log.
-
-When a request needs approval, the [reviewer](backend/src/routes/approvals.ts) decides and the [Python client](sdk/python/agentguard.py) submits the original request again to claim it. The database marks the approval as claimed in one conditional update, so only one concurrent caller can succeed.
-
-## Getting Started (Docker Compose)
-
-The easiest way to run AgentGuard is using Docker Compose. This brings up Postgres, Redis, the Node.js backend, and the Nginx-served React frontend.
-
-1. In a new checkout, copy `.env.example` to `.env`. Set `GOOGLE_CLIENT_ID` and register `http://localhost:5173` as an allowed JavaScript origin for that OAuth client. Set `ADMIN_EMAILS` to restrict local access to a comma-separated list of verified accounts.
-2. Start Docker Desktop with Linux containers and run the following from the repository root.
-   ```bash
-   docker compose up -d --build --wait
-   docker compose ps
-   ```
-3. Open [the dashboard](http://localhost:5173) and sign in with Google. Check [service health](http://localhost:5173/api/health) to confirm access to PostgreSQL and Redis.
-
-The frontend proxies API and Socket.IO traffic. The backend runs migrations before startup. PostgreSQL 16 and Redis use named volumes. Published ports bind to loopback. If Windows reserves port 3001, set `PORT=3101` in the root `.env`. This leaves the dashboard URL unchanged. Use `docker compose down` to stop the stack and retain data.
-
-## Creating Your First Agent
-
-1. Log into the Dashboard.
-2. Navigate to the **Agents** tab and click **+ Register Agent**.
-3. Provide a Name, Owner, and select a Role (e.g., `reader` or `deployer`).
-4. Copy the generated API key. It is hashed with SHA-256 in the database and cannot be recovered.
-5. Use **Check policy** before closing registration to try a tool with this key. This records a real audit entry and can queue an approval. It never executes the tool. Suspend the agent and check again to verify the kill switch.
-
-## Development and testing
-
-The [development guide](docs/development.md) covers native setup, the eight-step gateway walkthrough, API examples, policy compilation and deployment on Render. [GitHub Actions](.github/workflows/verify.yml) checks the backend, Python SDK and browser console on each push to master and pull request.
+To use the SDK in another project, run `python -m pip install ./sdk/python` from this repository. The [development guide](docs/development.md) covers native setup, API examples, policy changes and Render deployment.
